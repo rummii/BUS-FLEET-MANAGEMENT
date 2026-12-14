@@ -8,7 +8,8 @@
 - New `trip_assignments` table + `/v1/assignments` create/list/get/release endpoints; one active assignment per trip; conductor/driver roles validated; vehicle must match the trip.
 - Bus status endpoint + UI status controls; vehicle statuses `available`, `in_service`, `maintenance`, `retired`.
 - Appended registry UI + tables + responsive tweaks; sandbox auth unchanged (`X-Role`/`X-Actor`, not production OIDC).
-- 31 automated tests + synthetic end-to-end registry demo in the sandbox UI.
+- Sandbox app assets now send `Cache-Control: no-store` so a cached `app.js` cannot run against newer HTML and leave `Loading…` placeholders; regression tests assert router registration + asset headers.
+- 33 automated tests + synthetic end-to-end registry demo in the sandbox UI.
 
 ## Customer booking redesign — 2026-12-08
 

@@ -37,6 +37,21 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def sandbox_app_assets_no_store(request: Request, call_next: Any) -> Response:
+    """Keep sandbox HTML/JS/CSS fresh so a cached app.js cannot run against newer HTML.
+
+    Production builds should serve hashed, immutable frontend assets instead.
+    """
+    response = await call_next(request)
+    if os.getenv("BUS_FLEET_ENV", "sandbox") == "sandbox" and request.url.path.startswith(
+        ("/customer", "/conductor", "/maintenance", "/admin")
+    ):
+        response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
+
+
 store = Store(os.getenv("BUS_FLEET_DB", str(APP_ROOT / "sandbox.db")))
 realtime_connections: set[WebSocket] = set()
 
