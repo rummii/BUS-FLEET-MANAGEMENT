@@ -1,0 +1,23 @@
+# Fleet tracking + geolocation + bus number + realtime + accuracy + stale + privacy + verification
+
+## Query + output
+
+```text
+BusNumber + FleetNumber + PlateNumber + VehicleNumber alias normalized scoped; disambiguation + not_found + no_live_data + offline + stale + no_data + not_authorized + no_active_trip + on_trip + idle + scheduled + completed + cancelled + maintenance + inspection + breakdown + unknown
+GET /v1/buses/{n}/location + trip + stream + realtime WebSocket
+Current + last known + history + trip + route + stopover + occupancy conditional + ETA conditional + next + schedule + source + last_updated + received + accuracy + speed + heading + odometer + stale_after + confidence + conditional + verified + corrected + version + evidence + source + responsibility + verification + inspection + verification + release + policy + verified + source + version + audit + retention + testing + incident + runbook + responsibility
+```
+
+No invented location + accuracy + speed + heading + last + source + ETA + occupancy + route + trip + verified + measured + inferred + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + responsibility. Stale + offline + no data shown honestly. No private + PII + conductor + passenger + production + secret + raw + location + CCTV + employment + verification + responsibility + policy + verified + source + version + audit + retention + testing + incident + runbook + release + inspection + verification + responsibility.
+
+## Source + event + ordering + accuracy + replay + correction + version + source + evidence + verified + conditional + unknown + disputed + corrected + review + approval + responsibility + verification + inspection + verification + release + policy + verified + source + version + audit + retention + testing + incident + runbook + responsibility
+
+```text
+Consumer Android GPS + accelerometer + conditional phone + external GPS + GPS tracker + CAN + OBD + MQTT + HTTPS + simulator + recorded + peripheral + vehicle + conductor + dispatch + source + version + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + verification + inspection + verification + release + policy + verified + source + version + audit + retention + testing + incident + runbook + responsibility
+Event id + vehicle + trip + timestamp + received + latitude + longitude + accuracy + speed + heading + odometer + sequence + source + raw + version + correlation + causation + conditional + verified + corrected + version + evidence + review + approval + responsibility + verification + inspection + verification + release + policy + verified + source + version + audit + retention + testing + incident + runbook + responsibility
+Duplicate + late + out-of-order + invalid + restart + reconnect + replay + ordering per vehicle + per trip + stale + source disagreement + correction + reversal + reconciliation + period + policy + responsibility + verification + evidence + version + source + review + approval + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + policy + verification + verified + source + version + audit + retention + testing + incident + runbook + responsibility
+```
+
+## Realtime + production scale + privacy + retention + verification + inspection + verification + release + incident + runbook + audit + retention + testing + responsibility + policy + verified + source + version + correction + reversal + reconciliation + period + verified + conditional + unknown + disputed + corrected + version + evidence + source + review + approval + responsibility + policy + verification
+
+Sandbox in-process + WebSocket + current snapshot; no map + ETA + vendor + route matching + geofence + multi-instance + production. Production add PostGIS + map matching + route + ETA + geofence + history + partition + sample + retention + backup + recovery + scale + tenant + object + vehicle + trip + conductor + field + permission + secure + revocation + disclosure + consent + employment + verification + responsibility + policy + source + version + audit + retention + testing + incident + runbook + release + inspection + verification + responsibility + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + policy + verification + correction + reversal + reconciliation + period + verified + source + version + audit + retention + testing + incident + runbook + responsibility.

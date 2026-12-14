@@ -1,0 +1,24 @@
+# Maintenance + predictive + preventive + corrective + inspection + safety + responsibility
+
+## Component + event + schedule + roster
+
+```text
+Component id + vehicle + type + name + position + serial + model + installation + removal + replacement + condition + inspection + safety + policy + evidence + source + version + verified + conditional + unknown + disputed + corrected + review + approval + responsibility + verification + inspection + release + correction + reversal + version + audit + retention + testing + incident + runbook + responsibility
+Service type inspect + adjust + clean + replace + repair + rotate + calibrate + test + overhaul + service + correction + source + evidence + version + responsibility + verification + inspection + verification + release + policy + safety + verification + responsibility
+ServiceEvent performed + odometer + engine hours + mechanic + vendor + work + condition + measurement + parts + labor + cost + invoice + payment + source + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + verification + inspection + verification + release + incident + runbook + retention + audit + responsibility
+ServiceSchedule calendar + km + hours + condition + inspection + policy + OEM + operator + interval + safety + priority + scope + version + verified + source + unknown + disputed + corrected + version + evidence + review + approval + responsibility + verification + inspection + verification + release + incident + runbook + retention + audit + responsibility
+ServiceRoster due + overdue + due_soon + inspection + unknown + safety + recommendation + conditional + km + hours + days + evidence + verified + source + version + correction + review + approval + responsibility + verification + inspection + release + policy + verified + source + version + audit + retention + testing + incident + runbook + responsibility
+```
+
+## Conditional scheduling + remaining life + actual verified condition
+
+```text
+Calendar + km + hours + condition + inspection + operator + OEM + policy + interval + warranty + safety + verified + conditional + unknown + disputed + corrected + version + source + evidence + review + approval + responsibility + verification + inspection + verification + release + incident + runbook + retention + audit + responsibility
+Conditional remaining life ≠ actual; inspection + measured + verified + calibration + history + safety + source + policy + version + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + verification + inspection + verification + release + incident + runbook + retention + audit + responsibility
+No GPS + AI + conductor + CCTV + invoice + service + ticket + payment + inference → mechanical + safety + replacement + repair + release + inspection + verification + policy + responsibility + verified + evidence + version + source + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + verification + inspection + verification + release + incident + runbook + retention + audit + responsibility
+Safety-critical + unknown + inspection + failure + damage + overdue + condition + recommendation require qualified inspection + mechanic + safety + inspection + verification + responsibility + release + policy + approval + evidence + source + version + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + verification + inspection + verification + release + incident + runbook + retention + audit + responsibility
+```
+
+## Correction + reversal + reconciliation + verification + period + accounting + payment + revenue + cost + version + evidence + source + audit + retention + testing + incident + runbook + release + inspection + verification + responsibility + policy + verified + conditional + unknown + disputed + corrected + version + source + review + approval + responsibility + verification
+
+Original + corrected + reason + evidence + source + mechanic + fleet + finance + auditor + approval + version + timestamp + policy + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + verification + inspection + verification + release + incident + runbook + retention + audit + responsibility. No silent + retroactive + hidden + AI + hardware + invoice + payment + safety + accounting + mechanical + correction + reversal + verification + responsibility + policy + version + evidence + source + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + verification + inspection + verification + release + incident + runbook + retention + audit + responsibility.

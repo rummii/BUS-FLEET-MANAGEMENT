@@ -1,0 +1,666 @@
+// ============================================================================
+// Admin App — clean router + fail-isolated sections
+// ============================================================================
+
+// ---------- Auth / identity ----------
+requireAuth();
+
+const ROLE = sessionStorage.getItem('admin_role') || 'admin';
+const ACTOR = sessionStorage.getItem('admin_actor') || 'admin-test';
+const headers = {
+  'Content-Type': 'application/json',
+  'X-Role': ROLE,
+  'X-Actor': ACTOR
+};
+
+function requireAuth() {
+  if (!sessionStorage.getItem('admin_auth')) {
+    window.location.href = 'login.html';
+  }
+}
+
+(function initHeader() {
+  const userDisplay = document.getElementById('user-display');
+  if (userDisplay) {
+    userDisplay.textContent =
+      (sessionStorage.getItem('admin_user') || 'admin') + ' (' + ROLE + ')';
+  }
+  const logout = document.getElementById('logout-btn');
+  if (logout) {
+    logout.addEventListener('click', () => {
+      sessionStorage.clear();
+      window.location.href = 'login.html';
+    });
+  }
+})();
+
+// ---------- Small helpers ----------
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: { ...headers, ...(options.headers || {}) }
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail = body && body.detail ? body.detail : response.statusText;
+    throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+  }
+  return body;
+}
+
+function escapeHtml(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
+  }[c]));
+}
+
+function render(value) {
+  if (value == null) return '<p class="unknown">Unknown / no verified data; not zero</p>';
+  if (typeof value === 'string') return '<span>' + escapeHtml(value) + '</span>';
+  if (typeof value === 'number' || typeof value === 'boolean') return '<span>' + escapeHtml(value) + '</span>';
+  if (Array.isArray(value)) {
+    return value.length
+      ? '<ul>' + value.map(v => '<li>' + render(v) + '</li>').join('') + '</ul>'
+      : '<p class="unknown">No verified data; unknown is not zero</p>';
+  }
+  const entries = Object.entries(value);
+  if (!entries.length) return '<p class="unknown">Empty</p>';
+  return '<dl>' + entries.map(([k, v]) =>
+    '<dt>' + escapeHtml(k) + '</dt><dd>' + render(v) + '</dd>'
+  ).join('') + '</dl>';
+}
+
+function output(id, value) {
+  const el = document.getElementById(id);
+  if (el) el.innerHTML = render(value);
+  else console.warn('output: missing element', id);
+}
+
+function outputHtml(id, html) {
+  const el = document.getElementById(id);
+  if (el) el.innerHTML = html;
+  else console.warn('outputHtml: missing element', id);
+}
+
+function outputError(id, message) {
+  output(id, { error: message });
+}
+
+function num(id) {
+  const el = document.getElementById(id);
+  if (!el) return null;
+  if (el.value === '' || el.value == null) return null;
+  const n = Number(el.value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function str(id) {
+  const el = document.getElementById(id);
+  if (!el) return null;
+  const v = String(el.value).trim();
+  return v === '' ? null : v;
+}
+
+// Bind a listener exactly once per element+event, even if a section re-inits.
+const boundElements = new WeakMap();
+function bind(id, event, handler) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  let events = boundElements.get(el);
+  if (!events) { events = new Set(); boundElements.set(el, events); }
+  if (events.has(event)) return;
+  events.add(event);
+  el.addEventListener(event, handler);
+}
+
+// ---------- Router ----------
+const DEFAULT_SECTION = 'section-dashboard';
+const navLinks = Array.from(document.querySelectorAll('.nav-link'));
+const sections = Array.from(document.querySelectorAll('.content-section'));
+const sectionInits = {};
+
+function registerSection(id, initFn) {
+  sectionInits[id] = initFn;
+}
+
+function idFromHash() {
+  const h = window.location.hash.replace(/^#/, '');
+  return h || DEFAULT_SECTION;
+}
+
+function activateSection(id) {
+  let target = document.getElementById(id);
+  if (!target || !target.classList.contains('content-section')) {
+    id = DEFAULT_SECTION;
+    target = document.getElementById(id);
+  }
+  sections.forEach(s => s.classList.toggle('active', s === target));
+  navLinks.forEach(l => l.classList.toggle('active', l.dataset.section === id));
+
+  const init = sectionInits[id];
+  if (init) {
+    try {
+      init();
+    } catch (err) {
+      console.error('Section init failed:', id, err);
+      outputError(id, 'Section load error: ' + err.message);
+    }
+  }
+
+  if (id === DEFAULT_SECTION && map) {
+    setTimeout(() => { try { map.invalidateSize(); } catch (e) { /* ignore */ } }, 120);
+  }
+}
+
+navLinks.forEach(link => {
+  link.addEventListener('click', event => {
+    event.preventDefault();
+    const id = link.dataset.section;
+    if (idFromHash() === id) activateSection(id);
+    else window.location.hash = id;
+  });
+});
+
+window.addEventListener('hashchange', () => activateSection(idFromHash()));
+
+// ============================================================================
+// Dashboard — Live Fleet Map
+// ============================================================================
+let map = null;
+const vehicleMarkers = {};
+let ws = null;
+let wsEnabled = false;
+
+function initMap() {
+  if (map) return true;
+  const mapEl = document.getElementById('map');
+  if (!mapEl) return false;
+  if (typeof L === 'undefined') {
+    output('map-status', { error: 'Map library (Leaflet) failed to load. Map disabled; other panels still work.' });
+    return false;
+  }
+  try {
+    map = L.map('map', { center: [14.5547, 121.0244], zoom: 13 });
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19
+    }).addTo(map);
+    setTimeout(() => { try { map.invalidateSize(); } catch (e) { /* ignore */ } }, 100);
+    return true;
+  } catch (err) {
+    console.error('Map init failed:', err);
+    map = null;
+    output('map-status', { error: 'Map init failed: ' + err.message });
+    return false;
+  }
+}
+
+function popupHtml(v) {
+  const loc = v.location || {};
+  const speed = loc.speed_meters_per_second != null
+    ? (loc.speed_meters_per_second * 3.6).toFixed(1) + ' km/h' : 'unknown';
+  const acc = loc.accuracy_meters != null ? loc.accuracy_meters.toFixed(0) + ' m' : 'unknown';
+  const last = loc.last_updated || loc.received_at || 'unknown';
+  return '<strong>' + escapeHtml(v.bus_number || v.vehicle_id) + '</strong><br>' +
+    'Trip: ' + escapeHtml(v.trip_id || 'none') + '<br>' +
+    'Conductor: ' + escapeHtml(v.conductor_id || '—') + '<br>' +
+    'Route: ' + escapeHtml(v.route || '—') + '<br>' +
+    'Speed: ' + escapeHtml(speed) + '<br>' +
+    'Accuracy: ' + escapeHtml(acc) + '<br>' +
+    'Status: ' + escapeHtml(v.tracking_status || 'unknown') + (loc.stale ? ' (STALE)' : '') + '<br>' +
+    'Last update: ' + escapeHtml(last);
+}
+
+function upsertMarker(v) {
+  if (!map) return;
+  const loc = v.location || {};
+  if (loc.latitude == null || loc.longitude == null) {
+    if (vehicleMarkers[v.vehicle_id]) {
+      map.removeLayer(vehicleMarkers[v.vehicle_id]);
+      delete vehicleMarkers[v.vehicle_id];
+    }
+    return;
+  }
+  const latlng = [loc.latitude, loc.longitude];
+  if (vehicleMarkers[v.vehicle_id]) {
+    vehicleMarkers[v.vehicle_id].setLatLng(latlng).setPopupContent(popupHtml(v));
+  } else {
+    vehicleMarkers[v.vehicle_id] = L.marker(latlng).addTo(map).bindPopup(popupHtml(v));
+  }
+}
+
+async function loadVehicleLocations() {
+  try {
+    const mapReady = initMap();
+    const vehicles = await api('/v1/vehicles');
+    if (!Array.isArray(vehicles)) throw new Error('Unexpected /v1/vehicles response');
+
+    await Promise.all(vehicles.map(async v => {
+      try {
+        v.location = await api('/v1/vehicles/' + encodeURIComponent(v.vehicle_id) + '/location?stale_after_seconds=300');
+      } catch (e) {
+        v.location = null;
+      }
+      if (mapReady) upsertMarker(v);
+    }));
+
+    if (mapReady && map) {
+      const group = L.featureGroup(Object.values(vehicleMarkers));
+      if (group.getLayers().length > 0) {
+        map.fitBounds(group.getBounds(), { padding: [24, 24] });
+      }
+    }
+
+    output('map-status', {
+      vehicles: vehicles.length,
+      with_gps: vehicles.filter(v => v.location && v.location.latitude != null).length,
+      without_gps: vehicles.filter(v => !v.location || v.location.latitude == null).length,
+      note: 'Vehicles appear on the map only after the fixed device sends GPS telemetry.'
+    });
+  } catch (err) {
+    console.error('loadVehicleLocations failed:', err);
+    output('map-status', { error: err.message });
+  }
+}
+
+function connectMapWS() {
+  const wsUrl = (window.location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + window.location.host + '/v1/realtime';
+  ws = new WebSocket(wsUrl);
+  ws.onopen = () => {
+    wsEnabled = true;
+    const btn = document.getElementById('map-ws-toggle');
+    if (btn) btn.textContent = 'Disable Live Updates';
+    ws.send(JSON.stringify({ type: 'subscribe', events: ['vehicle.location'] }));
+  };
+  ws.onmessage = event => {
+    try {
+      const msg = JSON.parse(event.data);
+      if (msg.event_type !== 'vehicle.location' || !msg.payload) return;
+      const p = msg.payload;
+      if (p.latitude == null || p.longitude == null) return;
+      api('/v1/vehicles/' + encodeURIComponent(p.vehicle_id)).then(v => {
+        v.location = {
+          latitude: p.latitude, longitude: p.longitude,
+          speed_meters_per_second: p.speed_meters_per_second,
+          accuracy_meters: p.accuracy_meters,
+          last_updated: p.timestamp, source: p.source, stale: false, received_at: p.timestamp
+        };
+        upsertMarker(v);
+      }).catch(() => {});
+    } catch (err) {
+      // ignore malformed socket messages
+    }
+  };
+  const reset = () => {
+    wsEnabled = false;
+    const btn = document.getElementById('map-ws-toggle');
+    if (btn) btn.textContent = 'Enable Live Updates';
+  };
+  ws.onclose = reset;
+  ws.onerror = reset;
+}
+
+// ---------- Dashboard — Active Trips ----------
+function renderTripList(trips) {
+  if (!Array.isArray(trips)) return render(trips);
+  if (!trips.length) return '<p class="unknown">No active trips. Unknown is not zero.</p>';
+  return '<table class="data-table"><thead><tr>' +
+    '<th>Bus / Vehicle</th><th>Route</th><th>Conductor</th><th>Started</th><th>Status</th>' +
+    '</tr></thead><tbody>' +
+    trips.map(t =>
+      '<tr><td>' + escapeHtml(t.vehicle_id || '') + '</td>' +
+      '<td>' + escapeHtml(t.route_name || '—') + '</td>' +
+      '<td>' + escapeHtml(t.conductor_id || '—') + '</td>' +
+      '<td>' + escapeHtml(t.started_at || '—') + '</td>' +
+      '<td>' + escapeHtml(t.status || '') + '</td></tr>'
+    ).join('') +
+    '</tbody></table>';
+}
+
+async function loadDashboardTrips() {
+  try {
+    const trips = await api('/v1/trips?status=active');
+    outputHtml('trips-dash', renderTripList(trips));
+  } catch (err) {
+    console.error('loadDashboardTrips failed:', err);
+    output('trips-dash', { error: err.message });
+  }
+}
+
+// ---------- Dashboard — Revenue ----------
+async function loadDashboardRevenue() {
+  try {
+    const vehicles = await api('/v1/vehicles');
+    if (!Array.isArray(vehicles)) throw new Error('Unexpected /v1/vehicles response');
+    const rows = [];
+    for (const v of vehicles) {
+      let totalCash = 0;
+      let tripsWithRecon = 0;
+      let trips = [];
+      try {
+        trips = await api('/v1/trips?vehicle_id=' + encodeURIComponent(v.vehicle_id) + '&status=completed');
+      } catch (e) { trips = []; }
+      for (const t of trips) {
+        try {
+          const recons = await api('/v1/trips/' + encodeURIComponent(t.trip_id) + '/reconciliation');
+          if (recons && recons.remitted_cash_minor) {
+            totalCash += recons.remitted_cash_minor;
+            tripsWithRecon += 1;
+          }
+        } catch (e) { /* unknown stays unknown */ }
+      }
+      rows.push({
+        bus: v.bus_number || v.vehicle_id,
+        completed_trips: trips.length,
+        remitted_cash_minor: totalCash,
+        trips_with_reconciliation: tripsWithRecon
+      });
+    }
+    outputHtml('revenue-dash', '<table class="data-table"><thead><tr>' +
+      '<th>Bus</th><th>Completed Trips</th><th>Remitted (minor)</th><th>Reconciled Trips</th>' +
+      '</tr></thead><tbody>' +
+      rows.map(r =>
+        '<tr><td>' + escapeHtml(r.bus) + '</td>' +
+        '<td>' + r.completed_trips + '</td>' +
+        '<td>' + r.remitted_cash_minor + '</td>' +
+        '<td>' + r.trips_with_reconciliation + '</td></tr>'
+      ).join('') + '</tbody></table>');
+  } catch (err) {
+    console.error('loadDashboardRevenue failed:', err);
+    output('revenue-dash', { error: err.message });
+  }
+}
+
+// ---------- Dashboard — Alerts ----------
+async function loadDashboardAlerts() {
+  try {
+    const trips = await api('/v1/trips?status=completed');
+    if (!Array.isArray(trips)) throw new Error('Unexpected /v1/trips response');
+    const alerts = [];
+    for (const t of trips.slice(0, 25)) {
+      try {
+        const r = await api('/v1/trips/' + encodeURIComponent(t.trip_id) + '/reconciliation');
+        const issues = [].concat(r.issues || [], r.mismatch_flags || [], r.source_disagreement || []);
+        const unknowns = r.unknowns || [];
+        if (issues.length || unknowns.length) {
+          alerts.push({ trip_id: t.trip_id, issues, unknowns, revenue_status: r.revenue_status });
+        }
+      } catch (e) { /* skip trip with no reconciliation data */ }
+    }
+    if (!alerts.length) {
+      outputHtml('alerts-dash', '<p class="unknown">No exceptions in the last ' + trips.length + ' completed trips. Unknown is not zero.</p>');
+      return;
+    }
+    outputHtml('alerts-dash', '<table class="data-table"><thead><tr>' +
+      '<th>Trip</th><th>Issues</th><th>Unknowns</th><th>Revenue Status</th>' +
+      '</tr></thead><tbody>' +
+      alerts.map(a =>
+        '<tr><td>' + escapeHtml(a.trip_id) + '</td>' +
+        '<td>' + escapeHtml(a.issues.length ? a.issues.join(', ') : '—') + '</td>' +
+        '<td>' + escapeHtml(a.unknowns.length ? a.unknowns.join(', ') : '—') + '</td>' +
+        '<td>' + escapeHtml(a.revenue_status || '—') + '</td></tr>'
+      ).join('') + '</tbody></table>');
+  } catch (err) {
+    console.error('loadDashboardAlerts failed:', err);
+    output('alerts-dash', { error: err.message });
+  }
+}
+
+function initDashboard() {
+  bind('refresh-map', 'click', loadVehicleLocations);
+  bind('map-ws-toggle', 'click', () => {
+    if (wsEnabled && ws && ws.readyState === WebSocket.OPEN) {
+      ws.close();
+      wsEnabled = false;
+      const btn = document.getElementById('map-ws-toggle');
+      if (btn) btn.textContent = 'Enable Live Updates';
+    } else {
+      connectMapWS();
+    }
+  });
+  bind('refresh-trips-dash', 'click', loadDashboardTrips);
+  bind('refresh-revenue-dash', 'click', loadDashboardRevenue);
+  bind('refresh-alerts-dash', 'click', loadDashboardAlerts);
+
+  loadVehicleLocations();
+  loadDashboardTrips();
+  loadDashboardRevenue();
+  loadDashboardAlerts();
+}
+registerSection('section-dashboard', initDashboard);
+
+// ============================================================================
+// Geofence
+// ============================================================================
+function initGeofence() {
+  bind('geofence-form', 'submit', async event => {
+    event.preventDefault();
+    try {
+      const vehicleId = str('gf-vehicle-id');
+      if (!vehicleId) { outputError('geofence-output', 'Vehicle ID is required'); return; }
+      const result = await api('/v1/vehicles/' + encodeURIComponent(vehicleId) + '/geofence', {
+        method: 'POST',
+        body: JSON.stringify({
+          depot_latitude: num('gf-lat'),
+          depot_longitude: num('gf-lon'),
+          depot_radius_meters: num('gf-radius'),
+          geofence_name: str('gf-name') || 'depot',
+          active: true
+        })
+      });
+      output('geofence-output', result);
+      loadGeofences();
+    } catch (err) {
+      outputError('geofence-output', err.message);
+    }
+  });
+
+  bind('refresh-geofences', 'click', loadGeofences);
+  loadGeofences();
+}
+
+async function loadGeofences() {
+  try {
+    const vehicles = await api('/v1/vehicles');
+    if (!Array.isArray(vehicles)) throw new Error('Unexpected /v1/vehicles response');
+    const rows = [];
+    for (const v of vehicles) {
+      let g = null;
+      try { g = await api('/v1/vehicles/' + encodeURIComponent(v.vehicle_id) + '/geofence'); }
+      catch (e) { g = null; }
+      rows.push({ vehicle: v.vehicle_id, bus: v.bus_number, geofence: g });
+    }
+    outputHtml('geofence-list', '<table class="data-table"><thead><tr>' +
+      '<th>Bus</th><th>Vehicle ID</th><th>Depot Lat</th><th>Depot Lon</th><th>Radius (m)</th>' +
+      '</tr></thead><tbody>' +
+      rows.map(r => {
+        const gf = r.geofence || {};
+        return '<tr><td>' + escapeHtml(r.bus || '') + '</td>' +
+          '<td>' + escapeHtml(r.vehicle) + '</td>' +
+          '<td>' + escapeHtml(gf.depot_latitude != null ? gf.depot_latitude : 'not set') + '</td>' +
+          '<td>' + escapeHtml(gf.depot_longitude != null ? gf.depot_longitude : 'not set') + '</td>' +
+          '<td>' + escapeHtml(gf.depot_radius_meters != null ? gf.depot_radius_meters : 'not set') + '</td></tr>';
+      }).join('') + '</tbody></table>');
+  } catch (err) {
+    outputError('geofence-list', err.message);
+  }
+}
+registerSection('section-geofence', initGeofence);
+
+// ============================================================================
+// Active Trips
+// ============================================================================
+function initTrips() {
+  bind('refresh-trips', 'click', async () => {
+    try {
+      const trips = await api('/v1/trips?status=active');
+      outputHtml('trips-list', renderTripList(trips));
+    } catch (err) {
+      outputError('trips-list', err.message);
+    }
+  });
+}
+registerSection('section-trips', initTrips);
+
+// ============================================================================
+// Trip Detail (review)
+// ============================================================================
+function initTripDetail() {
+  bind('load-trip-detail', 'click', async () => {
+    try {
+      const tid = str('td-trip-id');
+      if (!tid) { outputError('trip-detail-output', 'Please enter a Trip ID'); return; }
+      const [trip, reconciliation, apc, handovers] = await Promise.all([
+        api('/v1/trips/' + encodeURIComponent(tid)),
+        api('/v1/trips/' + encodeURIComponent(tid) + '/reconciliation').catch(e => ({ error: e.message })),
+        api('/v1/trips/' + encodeURIComponent(tid) + '/apc-counts').catch(e => ({ error: e.message })),
+        api('/v1/trips/' + encodeURIComponent(tid) + '/cash-handovers').catch(e => ({ error: e.message }))
+      ]);
+      output('trip-detail-output', { trip, reconciliation });
+      output('apc-counts', apc && apc.error ? { error: apc.error } : { count: apc.count, apc_counts: apc.apc_counts });
+      output('cash-handovers', handovers && handovers.error ? { error: handovers.error } : { count: handovers.count, cash_handovers: handovers.cash_handovers });
+    } catch (err) {
+      localStorage.setItem('admin_last_trip_id', str('td-trip-id') || '');
+      outputError('trip-detail-output', err.message);
+    }
+  });
+}
+registerSection('section-trip-detail', initTripDetail);
+
+// ============================================================================
+// Cash Handover
+// ============================================================================
+function initCashHandover() {
+  bind('cash-handover-approve-form', 'submit', async event => {
+    event.preventDefault();
+    try {
+      const tid = str('ch-trip-id');
+      if (!tid) { outputError('cash-handover-approve-output', 'Please enter a Trip ID'); return; }
+      const collected = num('ch-collected');
+      if (collected == null) { outputError('cash-handover-approve-output', 'Collected amount is required'); return; }
+      const agreed = num('ch-agreed');
+      const result = await api('/v1/trips/' + encodeURIComponent(tid) + '/cash-handover', {
+        method: 'POST',
+        body: JSON.stringify({
+          amount_minor: agreed != null ? agreed : collected,
+          collected_by_conductor_minor: collected,
+          agreed_by_admin_minor: agreed,
+          admin_id: str('ch-admin-id') || 'admin-1',
+          receipt_reference: str('ch-handover-id'),
+          notes: str('ch-notes')
+        })
+      });
+      output('cash-handover-approve-output', result);
+    } catch (err) {
+      outputError('cash-handover-approve-output', err.message);
+    }
+  });
+
+  bind('refresh-cash-handovers', 'click', async () => {
+    try {
+      const tid = str('ch-trip-id');
+      if (!tid) { outputError('cash-handover-approve-output', 'Enter a Trip ID to load handovers'); return; }
+      const data = await api('/v1/trips/' + encodeURIComponent(tid) + '/cash-handovers');
+      output('cash-handover-approve-output', { trip_id: tid, count: data.count, cash_handovers: data.cash_handovers });
+    } catch (err) {
+      outputError('cash-handover-approve-output', err.message);
+    }
+  });
+}
+registerSection('section-cash-handover', initCashHandover);
+
+// ============================================================================
+// Close Trip
+// ============================================================================
+function initCloseTrip() {
+  bind('close-trip-form', 'submit', async event => {
+    event.preventDefault();
+    try {
+      const tid = str('ct-trip-id');
+      if (!tid) { outputError('close-trip-output', 'Please enter a Trip ID'); return; }
+      const result = await api('/v1/admin/trips/' + encodeURIComponent(tid) + '/close', {
+        method: 'POST',
+        body: JSON.stringify({
+          closing_reason: str('ct-reason') || 'Trip completed and verified',
+          final_revenue_minor: num('ct-revenue'),
+          final_occupancy_end: num('ct-occupancy'),
+          approval_notes: str('ct-notes')
+        })
+      });
+      output('close-trip-output', result);
+    } catch (err) {
+      outputError('close-trip-output', err.message);
+    }
+  });
+}
+registerSection('section-close-trip', initCloseTrip);
+
+// ============================================================================
+// Daily Submission
+// ============================================================================
+function initDailySubmission() {
+  bind('daily-submission-form', 'submit', async event => {
+    event.preventDefault();
+    try {
+      const result = await api('/v1/admin/daily-submission', {
+        method: 'POST',
+        body: JSON.stringify({
+          submission_date: str('ds-date') || new Date().toISOString().slice(0, 10),
+          total_cash_minor: num('ds-cash'),
+          total_trips: num('ds-trips'),
+          total_variance_minor: num('ds-variance'),
+          accounting_period: str('ds-period') || '2026-12',
+          admin_id: str('ds-admin') || 'admin-1'
+        })
+      });
+      output('daily-submission-output', result);
+    } catch (err) {
+      outputError('daily-submission-output', err.message);
+    }
+  });
+
+  const dateEl = document.getElementById('ds-date');
+  if (dateEl && !dateEl.value) dateEl.value = new Date().toISOString().slice(0, 10);
+}
+registerSection('section-daily-submission', initDailySubmission);
+
+// ============================================================================
+// Offline Sync
+// ============================================================================
+function initOfflineSync() {
+  bind('refresh-offline', 'click', async () => {
+    try {
+      const data = await api('/v1/offline/unsynced?limit=100');
+      output('offline-list', { count: data.count, unsynced_events: data.unsynced_events });
+    } catch (err) {
+      outputError('offline-list', err.message);
+    }
+  });
+}
+registerSection('section-offline-sync', initOfflineSync);
+
+// ============================================================================
+// AI Report
+// ============================================================================
+function initAIReport() {
+  bind('load-ai-report', 'click', async () => {
+    try {
+      const tid = str('ai-trip-id');
+      if (!tid) { outputError('ai-report-output', 'Please enter a Trip ID'); return; }
+      const result = await api('/v1/trips/' + encodeURIComponent(tid) + '/ai-report', {
+        method: 'POST',
+        body: JSON.stringify({})
+      });
+      output('ai-report-output', result);
+    } catch (err) {
+      outputError('ai-report-output', err.message);
+    }
+  });
+}
+registerSection('section-ai-report', initAIReport);
+
+// ============================================================================
+// Boot: activate exactly one section, exactly once
+// ============================================================================
+activateSection(idFromHash());
+console.log('Admin app ready. Sections:', Object.keys(sectionInits).join(', '));

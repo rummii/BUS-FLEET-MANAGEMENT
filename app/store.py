@@ -1,0 +1,4682 @@
+from __future__ import annotations
+
+import hmac
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterable, Iterator
+from uuid import uuid4
+
+from .domain import (
+    COMPONENT_TYPES,
+    CURRENCY,
+    STOPOVER_TYPES,
+    aggregate_trip,
+    calculate_trip_cost,
+    check_ledger_balance,
+    cluster_informal_stops,
+    invoice_checks,
+    new_id,
+    normalize_alias,
+    normalize_bus_number,
+    parse_timestamp,
+    require_minor_unit,
+    reverse_journal_lines,
+    service_due,
+    utc_now,
+)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+    event_id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    event_version INTEGER NOT NULL DEFAULT 1,
+    occurred_at TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    source TEXT NOT NULL,
+    vehicle_id TEXT,
+    trip_id TEXT,
+    stopover_id TEXT,
+    payload_json TEXT NOT NULL,
+    raw_json TEXT,
+    correlation_id TEXT,
+    causation_id TEXT,
+    actor_type TEXT NOT NULL DEFAULT 'system',
+    actor_id TEXT NOT NULL DEFAULT 'sandbox',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_trip ON events(trip_id, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_events_vehicle ON events(vehicle_id, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_events_type ON events(event_type, occurred_at);
+
+CREATE TABLE IF NOT EXISTS vehicles (
+    vehicle_id TEXT PRIMARY KEY,
+    bus_number TEXT NOT NULL,
+    bus_number_normalized TEXT NOT NULL UNIQUE,
+    plate_number TEXT,
+    fleet_number TEXT,
+    capacity INTEGER NOT NULL DEFAULT 30 CHECK(capacity >= 0),
+    status TEXT NOT NULL DEFAULT 'available',
+    vehicle_model TEXT,
+    fuel_type TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vehicle_aliases (
+    alias_id TEXT PRIMARY KEY,
+    vehicle_id TEXT NOT NULL REFERENCES vehicles(vehicle_id),
+    alias TEXT NOT NULL,
+    alias_normalized TEXT NOT NULL,
+    alias_kind TEXT NOT NULL DEFAULT 'bus_number',
+    UNIQUE(alias_kind, alias_normalized)
+);
+
+CREATE TABLE IF NOT EXISTS trips (
+    trip_id TEXT PRIMARY KEY,
+    vehicle_id TEXT NOT NULL REFERENCES vehicles(vehicle_id),
+    conductor_id TEXT NOT NULL DEFAULT 'conductor-test',
+    driver_id TEXT,
+    route_name TEXT,
+    province TEXT,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    scheduled_start_at TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    occupancy_start INTEGER NOT NULL DEFAULT 0 CHECK(occupancy_start >= 0),
+    occupancy_end INTEGER CHECK(occupancy_end IS NULL OR occupancy_end >= 0),
+    odometer_start REAL,
+    odometer_end REAL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS location_events (
+    event_id TEXT PRIMARY KEY,
+    vehicle_id TEXT NOT NULL,
+    trip_id TEXT,
+    timestamp TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    accuracy_meters REAL,
+    speed_meters_per_second REAL,
+    heading_degrees REAL,
+    odometer REAL,
+    sequence INTEGER,
+    source TEXT NOT NULL DEFAULT 'android_phone',
+    device_id TEXT,
+    raw_json TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_location_trip_time ON location_events(trip_id, timestamp);
+CREATE INDEX IF NOT EXISTS idx_location_vehicle_time ON location_events(vehicle_id, timestamp);
+
+CREATE TABLE IF NOT EXISTS vehicle_current_location (
+    vehicle_id TEXT PRIMARY KEY,
+    trip_id TEXT,
+    timestamp TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    accuracy_meters REAL,
+    speed_meters_per_second REAL,
+    heading_degrees REAL,
+    odometer REAL,
+    source TEXT NOT NULL,
+    source_timestamp TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stopovers (
+    stopover_id TEXT PRIMARY KEY,
+    trip_id TEXT NOT NULL,
+    vehicle_id TEXT NOT NULL,
+    stopover_sequence INTEGER NOT NULL DEFAULT 1,
+    start_time TEXT NOT NULL,
+    end_time TEXT,
+    duration_seconds INTEGER CHECK(duration_seconds IS NULL OR duration_seconds >= 0),
+    latitude REAL,
+    longitude REAL,
+    accuracy_meters REAL,
+    location_name TEXT,
+    location_name_source TEXT NOT NULL DEFAULT 'unknown',
+    stopover_type TEXT NOT NULL DEFAULT 'unknown',
+    type_confidence REAL NOT NULL DEFAULT 0.0,
+    detection_status TEXT NOT NULL DEFAULT 'candidate',
+    boarding INTEGER CHECK(boarding IS NULL OR boarding >= 0),
+    alighting INTEGER CHECK(alighting IS NULL OR alighting >= 0),
+    occupancy_before INTEGER CHECK(occupancy_before IS NULL OR occupancy_before >= 0),
+    occupancy_after INTEGER CHECK(occupancy_after IS NULL OR occupancy_after >= 0),
+    paying INTEGER CHECK(paying IS NULL OR paying >= 0),
+    free INTEGER CHECK(free IS NULL OR free >= 0),
+    rejected INTEGER CHECK(rejected IS NULL OR rejected >= 0),
+    revenue_minor INTEGER CHECK(revenue_minor IS NULL OR revenue_minor >= 0),
+    revenue_recorded INTEGER NOT NULL DEFAULT 0,
+    revenue_verified INTEGER NOT NULL DEFAULT 0,
+    counts_recorded INTEGER NOT NULL DEFAULT 0,
+    payment_type TEXT NOT NULL DEFAULT 'unknown',
+    fare_type TEXT NOT NULL DEFAULT 'unknown',
+    currency TEXT NOT NULL DEFAULT 'USD',
+    conditional_reason TEXT,
+    note TEXT,
+    source TEXT NOT NULL DEFAULT 'conductor',
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    conductor_confirmed INTEGER NOT NULL DEFAULT 0,
+    correction_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stopover_trip ON stopovers(trip_id, start_time);
+
+CREATE TABLE IF NOT EXISTS stopover_corrections (
+    correction_id TEXT PRIMARY KEY,
+    stopover_id TEXT NOT NULL,
+    field_name TEXT NOT NULL,
+    original_value_json TEXT,
+    corrected_value_json TEXT,
+    reason TEXT NOT NULL,
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    actor_id TEXT NOT NULL,
+    approved_by TEXT,
+    created_at TEXT NOT NULL,
+    correction_of TEXT
+);
+
+CREATE TABLE IF NOT EXISTS conductor_remittances (
+    remittance_id TEXT PRIMARY KEY,
+    trip_id TEXT,
+    conductor_id TEXT NOT NULL,
+    shift_id TEXT,
+    amount_minor INTEGER NOT NULL CHECK(amount_minor >= 0),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    payment_type TEXT NOT NULL DEFAULT 'cash',
+    remitted_at TEXT NOT NULL,
+    remitted_to TEXT,
+    receipt_reference TEXT,
+    verified INTEGER NOT NULL DEFAULT 0,
+    verified_by TEXT,
+    correction_of TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fuel_records (
+    fuel_record_id TEXT PRIMARY KEY,
+    vehicle_id TEXT NOT NULL,
+    trip_id TEXT,
+    timestamp TEXT NOT NULL,
+    quantity REAL CHECK(quantity IS NULL OR quantity >= 0),
+    unit TEXT NOT NULL DEFAULT 'liters',
+    price_per_unit_minor INTEGER CHECK(price_per_unit_minor IS NULL OR price_per_unit_minor >= 0),
+    total_minor INTEGER CHECK(total_minor IS NULL OR total_minor >= 0),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    odometer REAL,
+    vendor TEXT,
+    receipt_reference TEXT,
+    source_document TEXT,
+    invoice_id TEXT,
+    payment_status TEXT NOT NULL DEFAULT 'unpaid',
+    verified INTEGER NOT NULL DEFAULT 0,
+    verified_by TEXT,
+    correction_of TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS odometer_readings (
+    reading_id TEXT PRIMARY KEY,
+    vehicle_id TEXT NOT NULL,
+    trip_id TEXT,
+    timestamp TEXT NOT NULL,
+    odometer REAL NOT NULL CHECK(odometer >= 0),
+    engine_hours REAL CHECK(engine_hours IS NULL OR engine_hours >= 0),
+    source TEXT NOT NULL DEFAULT 'conductor',
+    verified INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS maintenance_components (
+    component_id TEXT PRIMARY KEY,
+    vehicle_id TEXT NOT NULL,
+    component_type TEXT NOT NULL,
+    name TEXT,
+    position TEXT,
+    serial_number TEXT,
+    manufacturer TEXT,
+    model TEXT,
+    status TEXT NOT NULL DEFAULT 'installed',
+    condition_status TEXT NOT NULL DEFAULT 'unknown',
+    condition_value REAL,
+    condition_threshold REAL,
+    installed_at TEXT,
+    installation_odometer REAL,
+    removed_at TEXT,
+    removed_odometer REAL,
+    replacement_component_id TEXT,
+    current_odometer REAL,
+    current_engine_hours REAL,
+    last_service_at TEXT,
+    last_service_odometer REAL,
+    last_service_engine_hours REAL,
+    next_due_at TEXT,
+    next_due_odometer REAL,
+    next_due_engine_hours REAL,
+    service_interval_km REAL,
+    service_interval_hours REAL,
+    service_interval_days INTEGER,
+    expected_life_km REAL,
+    expected_life_days INTEGER,
+    replacement_cost_minor INTEGER CHECK(replacement_cost_minor IS NULL OR replacement_cost_minor >= 0),
+    inspection_required INTEGER NOT NULL DEFAULT 0,
+    safety_critical INTEGER NOT NULL DEFAULT 0,
+    priority TEXT NOT NULL DEFAULT 'routine',
+    policy_source TEXT NOT NULL DEFAULT 'operator',
+    policy_version TEXT,
+    warranty TEXT,
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS service_events (
+    service_event_id TEXT PRIMARY KEY,
+    vehicle_id TEXT NOT NULL,
+    component_id TEXT,
+    service_type TEXT NOT NULL DEFAULT 'inspect',
+    service_name TEXT,
+    performed_at TEXT NOT NULL,
+    odometer REAL,
+    engine_hours REAL,
+    mechanic_id TEXT,
+    vendor TEXT,
+    work_order_id TEXT,
+    condition_before TEXT,
+    condition_after TEXT,
+    measured_value REAL,
+    parts_json TEXT NOT NULL DEFAULT '[]',
+    parts_cost_minor INTEGER CHECK(parts_cost_minor IS NULL OR parts_cost_minor >= 0),
+    labor_cost_minor INTEGER CHECK(labor_cost_minor IS NULL OR labor_cost_minor >= 0),
+    total_cost_minor INTEGER CHECK(total_cost_minor IS NULL OR total_cost_minor >= 0),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    verified INTEGER NOT NULL DEFAULT 0,
+    verified_by TEXT,
+    correction_of TEXT,
+    correction_reason TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS work_orders (
+    work_order_id TEXT PRIMARY KEY,
+    vehicle_id TEXT NOT NULL,
+    component_id TEXT,
+    title TEXT NOT NULL,
+    service_type TEXT NOT NULL DEFAULT 'inspect',
+    description TEXT,
+    priority TEXT NOT NULL DEFAULT 'routine',
+    safety_critical INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'proposed',
+    created_by TEXT NOT NULL DEFAULT 'mechanic-test',
+    assigned_to TEXT,
+    vendor TEXT,
+    created_at TEXT NOT NULL,
+    scheduled_at TEXT,
+    completed_at TEXT,
+    approved_by TEXT,
+    approved_at TEXT,
+    estimated_cost_minor INTEGER CHECK(estimated_cost_minor IS NULL OR estimated_cost_minor >= 0),
+    actual_cost_minor INTEGER CHECK(actual_cost_minor IS NULL OR actual_cost_minor >= 0),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    invoice_id TEXT,
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    notes TEXT,
+    correction_of TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS invoices (
+    invoice_id TEXT PRIMARY KEY,
+    vendor TEXT NOT NULL,
+    invoice_number TEXT NOT NULL,
+    invoice_date TEXT NOT NULL,
+    vehicle_id TEXT,
+    component_id TEXT,
+    work_order_id TEXT,
+    amount_minor INTEGER NOT NULL CHECK(amount_minor >= 0),
+    tax_minor INTEGER NOT NULL DEFAULT 0 CHECK(tax_minor >= 0),
+    discount_minor INTEGER NOT NULL DEFAULT 0 CHECK(discount_minor >= 0),
+    total_minor INTEGER NOT NULL CHECK(total_minor >= 0),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    receipt_reference TEXT,
+    source_document TEXT,
+    payment_status TEXT NOT NULL DEFAULT 'unpaid',
+    verified INTEGER NOT NULL DEFAULT 0,
+    verified_by TEXT,
+    approved_by TEXT,
+    created_by TEXT NOT NULL DEFAULT 'mechanic-test',
+    created_at TEXT NOT NULL,
+    correction_of TEXT,
+    correction_reason TEXT,
+    paid_at TEXT,
+    reconciliation_status TEXT NOT NULL DEFAULT 'unreconciled'
+);
+
+CREATE TABLE IF NOT EXISTS ledger_accounts (
+    account TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    account_type TEXT NOT NULL,
+    normal_balance TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS journals (
+    journal_id TEXT PRIMARY KEY,
+    source_type TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    posted_at TEXT NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    memo TEXT,
+    created_by TEXT NOT NULL,
+    approved_by TEXT,
+    correlation_id TEXT,
+    reversal_of TEXT,
+    reversal_reason TEXT,
+    status TEXT NOT NULL DEFAULT 'posted',
+    accounting_period TEXT NOT NULL,
+    source_event_id TEXT,
+    UNIQUE(source_type, source_id, event_type)
+);
+
+CREATE TABLE IF NOT EXISTS journal_lines (
+    journal_line_id TEXT PRIMARY KEY,
+    journal_id TEXT NOT NULL REFERENCES journals(journal_id),
+    account TEXT NOT NULL REFERENCES ledger_accounts(account),
+    debit_minor INTEGER NOT NULL DEFAULT 0 CHECK(debit_minor >= 0),
+    credit_minor INTEGER NOT NULL DEFAULT 0 CHECK(credit_minor >= 0),
+    description TEXT,
+    vehicle_id TEXT,
+    trip_id TEXT,
+    component_id TEXT,
+    conductor_id TEXT,
+    cost_center TEXT,
+    CHECK(NOT (debit_minor > 0 AND credit_minor > 0)),
+    CHECK(debit_minor > 0 OR credit_minor > 0)
+);
+
+CREATE TABLE IF NOT EXISTS accounting_periods (
+    period TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'open'
+);
+
+CREATE TABLE IF NOT EXISTS reports (
+    report_id TEXT PRIMARY KEY,
+    report_type TEXT NOT NULL,
+    scope_type TEXT NOT NULL,
+    scope_id TEXT,
+    generated_at TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    payload_json TEXT NOT NULL,
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    review_status TEXT NOT NULL DEFAULT 'draft',
+    reviewed_by TEXT,
+    corrections_json TEXT NOT NULL DEFAULT '[]',
+    source_event_ids_json TEXT NOT NULL DEFAULT '[]',
+    model_version TEXT NOT NULL DEFAULT 'local-evidence-drafter-v1',
+    prompt_version TEXT NOT NULL DEFAULT 'provincial-audit-v1',
+    schema_version INTEGER NOT NULL DEFAULT 1,
+    policy_version TEXT NOT NULL DEFAULT 'prototype-v1'
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_trips (
+    trip_id TEXT PRIMARY KEY,
+    vehicle_id TEXT NOT NULL,
+    route_name TEXT NOT NULL,
+    scheduled_start TEXT NOT NULL,
+    scheduled_end TEXT NOT NULL,
+    capacity INTEGER NOT NULL CHECK(capacity >= 0),
+    fare_minor INTEGER NOT NULL CHECK(fare_minor >= 0),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    created_at TEXT NOT NULL,
+    origin TEXT,
+    destination TEXT,
+    bus_type TEXT,
+    trip_code TEXT,
+    operator TEXT,
+    amenities_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS reservations (
+    reservation_id TEXT PRIMARY KEY,
+    trip_id TEXT NOT NULL REFERENCES scheduled_trips(trip_id),
+    customer_name TEXT NOT NULL,
+    customer_contact TEXT,
+    seat_number INTEGER NOT NULL CHECK(seat_number >= 1),
+    status TEXT NOT NULL DEFAULT 'held',
+    hold_expires_at TEXT,
+    price_minor INTEGER NOT NULL CHECK(price_minor >= 0),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    payment_status TEXT NOT NULL DEFAULT 'unpaid',
+    payment_reference TEXT,
+    created_at TEXT NOT NULL,
+    confirmed_at TEXT,
+    checked_in_at TEXT,
+    cancelled_at TEXT,
+    refund_status TEXT NOT NULL DEFAULT 'not_applicable',
+    no_show INTEGER NOT NULL DEFAULT 0,
+    walk_on INTEGER NOT NULL DEFAULT 0,
+    pickup TEXT,
+    dropoff TEXT,
+    passenger_count INTEGER NOT NULL DEFAULT 1 CHECK(passenger_count >= 1)
+);
+
+CREATE TABLE IF NOT EXISTS payments (
+    payment_id TEXT PRIMARY KEY,
+    reservation_id TEXT NOT NULL REFERENCES reservations(reservation_id),
+    provider TEXT NOT NULL DEFAULT 'sandbox',
+    provider_payment_id TEXT,
+    amount_minor INTEGER NOT NULL CHECK(amount_minor >= 0),
+    currency TEXT NOT NULL,
+    status TEXT NOT NULL,
+    idempotency_key TEXT UNIQUE,
+    created_at TEXT NOT NULL,
+    paid_at TEXT,
+    refunded_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tickets (
+    ticket_id TEXT PRIMARY KEY,
+    reservation_id TEXT NOT NULL UNIQUE REFERENCES reservations(reservation_id),
+    trip_id TEXT NOT NULL,
+    seat_number INTEGER NOT NULL,
+    credential TEXT NOT NULL UNIQUE,
+    version INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'valid',
+    issued_at TEXT NOT NULL,
+    checked_in_at TEXT,
+    cancelled_at TEXT,
+    revoked_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS processed_events (
+    consumer TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    processed_at TEXT NOT NULL,
+    PRIMARY KEY(consumer,event_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reservations_active_seat
+    ON reservations(trip_id,seat_number)
+    WHERE status IN ('held','confirmed','checked_in');
+
+CREATE TABLE IF NOT EXISTS occupancy_checkpoints (
+    checkpoint_id TEXT PRIMARY KEY,
+    trip_id TEXT NOT NULL,
+    vehicle_id TEXT NOT NULL,
+    conductor_id TEXT NOT NULL,
+    total_onboard INTEGER NOT NULL CHECK(total_onboard >= 0),
+    checkpoint_name TEXT NOT NULL DEFAULT 'conductor_triggered_midpoint',
+    timestamp TEXT NOT NULL,
+    latitude REAL,
+    longitude REAL,
+    accuracy_meters REAL,
+    source TEXT NOT NULL DEFAULT 'conductor',
+    confidence REAL,
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    source_disagreement_json TEXT NOT NULL DEFAULT '[]',
+    unknowns_json TEXT NOT NULL DEFAULT '[]',
+    currency TEXT NOT NULL DEFAULT 'USD',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_checkpoint_trip ON occupancy_checkpoints(trip_id, timestamp);
+
+CREATE TABLE IF NOT EXISTS conductor_collected_cash (
+    collection_id TEXT PRIMARY KEY,
+    trip_id TEXT NOT NULL,
+    conductor_id TEXT NOT NULL,
+    stopover_id TEXT,
+    amount_minor INTEGER NOT NULL CHECK(amount_minor >= 0),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    payment_type TEXT NOT NULL DEFAULT 'cash',
+    fare_source TEXT NOT NULL DEFAULT 'conductor_passenger_agreement',
+    suggested_fare_minor INTEGER,
+    agreed_fare_minor INTEGER,
+    paying INTEGER CHECK(paying IS NULL OR paying >= 0),
+    free INTEGER CHECK(free IS NULL OR free >= 0),
+    rejected INTEGER CHECK(rejected IS NULL OR rejected >= 0),
+    receipt_qr_id TEXT,
+    printable_receipt_issued INTEGER NOT NULL DEFAULT 0,
+    collected_at TEXT NOT NULL,
+    location_latitude REAL,
+    location_longitude REAL,
+    location_accuracy_meters REAL,
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    source TEXT NOT NULL DEFAULT 'conductor',
+    payment_status TEXT NOT NULL DEFAULT 'conductor_collected_cash_pending_reconciliation',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_collected_cash_trip ON conductor_collected_cash(trip_id, collected_at);
+
+CREATE TABLE IF NOT EXISTS printable_receipt_qrs (
+    receipt_qr_id TEXT PRIMARY KEY,
+    receipt_id TEXT NOT NULL UNIQUE,
+    trip_id TEXT NOT NULL,
+    vehicle_id TEXT NOT NULL,
+    conductor_id TEXT NOT NULL,
+    ticket_id TEXT,
+    payment_transaction_id TEXT,
+    payment_event_id TEXT,
+    revenue_minor INTEGER,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    payment_type TEXT NOT NULL DEFAULT 'cash',
+    receipt_reference TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    random TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    issued_at TEXT NOT NULL,
+    expires_at TEXT,
+    status TEXT NOT NULL DEFAULT 'issued',
+    revoked_at TEXT,
+    revoked_reason TEXT,
+    scanned_at TEXT,
+    scanned_by TEXT,
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_receipt_qr_trip ON printable_receipt_qrs(trip_id, issued_at);
+CREATE INDEX IF NOT EXISTS idx_receipt_qr_receipt_id ON printable_receipt_qrs(receipt_id);
+
+CREATE TABLE IF NOT EXISTS vehicle_geofences (
+    geofence_id TEXT PRIMARY KEY,
+    vehicle_id TEXT NOT NULL,
+    depot_latitude REAL NOT NULL,
+    depot_longitude REAL NOT NULL,
+    depot_radius_meters REAL NOT NULL CHECK(depot_radius_meters >= 50),
+    geofence_name TEXT NOT NULL DEFAULT 'depot',
+    active INTEGER NOT NULL DEFAULT 1,
+    set_by_admin TEXT NOT NULL,
+    set_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_geofence_vehicle ON vehicle_geofences(vehicle_id, active);
+
+CREATE TABLE IF NOT EXISTS apc_counts (
+    apc_count_id TEXT PRIMARY KEY,
+    trip_id TEXT NOT NULL,
+    vehicle_id TEXT NOT NULL,
+    stopover_id TEXT,
+    stop_sequence INTEGER,
+    stop_latitude REAL,
+    stop_longitude REAL,
+    boarding_count INTEGER NOT NULL CHECK(boarding_count >= 0),
+    alighting_count INTEGER NOT NULL CHECK(alighting_count >= 0),
+    timestamp TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'apc_sensor',
+    sensor_id TEXT,
+    camera_id TEXT,
+    confidence REAL,
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_apc_trip ON apc_counts(trip_id, timestamp);
+CREATE INDEX IF NOT EXISTS idx_apc_vehicle ON apc_counts(vehicle_id, timestamp);
+
+CREATE TABLE IF NOT EXISTS cash_handover_records (
+    handover_id TEXT PRIMARY KEY,
+    trip_id TEXT NOT NULL,
+    vehicle_id TEXT NOT NULL,
+    conductor_id TEXT NOT NULL,
+    admin_id TEXT,
+    amount_minor INTEGER NOT NULL CHECK(amount_minor >= 0),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    collected_by_conductor_minor INTEGER NOT NULL CHECK(collected_by_conductor_minor >= 0),
+    agreed_by_admin_minor INTEGER,
+    handover_timestamp TEXT NOT NULL,
+    receipt_reference TEXT,
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    shortage_minor INTEGER,
+    overage_minor INTEGER,
+    notes TEXT,
+    status TEXT NOT NULL DEFAULT 'pending_review',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cash_handover_trip ON cash_handover_records(trip_id);
+CREATE INDEX IF NOT EXISTS idx_cash_handover_conductor ON cash_handover_records(conductor_id);
+CREATE INDEX IF NOT EXISTS idx_cash_handover_admin ON cash_handover_records(admin_id);
+
+CREATE TABLE IF NOT EXISTS offline_event_queue (
+    queue_id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    occurred_at TEXT,
+    received_at TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'offline_queue',
+    vehicle_id TEXT,
+    trip_id TEXT,
+    device_id TEXT,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    synced INTEGER NOT NULL DEFAULT 0,
+    synced_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_offline_unsynced ON offline_event_queue(synced, created_at);
+CREATE INDEX IF NOT EXISTS idx_offline_vehicle ON offline_event_queue(vehicle_id, created_at);
+
+CREATE TABLE IF NOT EXISTS trip_auto_detection (
+    detection_id TEXT PRIMARY KEY,
+    trip_id TEXT,
+    vehicle_id TEXT NOT NULL,
+    detection_type TEXT NOT NULL CHECK(detection_type IN ('trip_start', 'trip_end')),
+    trigger_reason TEXT NOT NULL,
+    geofence_id TEXT,
+    latitude REAL,
+    longitude REAL,
+    timestamp TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'system_auto',
+    confirmed INTEGER NOT NULL DEFAULT 0,
+    confirmed_by TEXT,
+    confirmed_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auto_detect_trip ON trip_auto_detection(trip_id);
+CREATE INDEX IF NOT EXISTS idx_auto_detect_vehicle ON trip_auto_detection(vehicle_id, timestamp);
+
+CREATE TABLE IF NOT EXISTS checkpoint_schedules (
+    schedule_id TEXT PRIMARY KEY,
+    trip_id TEXT NOT NULL,
+    vehicle_id TEXT NOT NULL,
+    checkpoint_sequence INTEGER NOT NULL CHECK(checkpoint_sequence >= 1),
+    scheduled_at TEXT NOT NULL,
+    latitude REAL,
+    longitude REAL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    completed_at TEXT,
+    total_onboard INTEGER,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_checkpoint_schedule_trip ON checkpoint_schedules(trip_id, checkpoint_sequence);
+
+CREATE TABLE IF NOT EXISTS onboarding_tickets (
+    ticket_id TEXT PRIMARY KEY,
+    trip_id TEXT NOT NULL,
+    vehicle_id TEXT NOT NULL,
+    conductor_id TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    random TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    boarding_location_name TEXT,
+    boarding_latitude REAL,
+    boarding_longitude REAL,
+    boarding_accuracy_meters REAL,
+    boarding_timestamp TEXT NOT NULL,
+    expires_at TEXT,
+    status TEXT NOT NULL DEFAULT 'issued',
+    scanned_at TEXT,
+    scanned_by TEXT,
+    alighting_location_name TEXT,
+    alighting_timestamp TEXT,
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_onboarding_ticket_trip ON onboarding_tickets(trip_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_onboarding_ticket_status ON onboarding_tickets(status);
+
+CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
+BEGIN SELECT RAISE(ABORT,'events are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
+BEGIN SELECT RAISE(ABORT,'events are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS journals_no_update BEFORE UPDATE ON journals
+BEGIN SELECT RAISE(ABORT,'posted journals are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS journals_no_delete BEFORE DELETE ON journals
+BEGIN SELECT RAISE(ABORT,'posted journals are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS journal_lines_no_update BEFORE UPDATE ON journal_lines
+BEGIN SELECT RAISE(ABORT,'posted journal lines are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS journal_lines_no_delete BEFORE DELETE ON journal_lines
+BEGIN SELECT RAISE(ABORT,'posted journal lines are immutable'); END;
+"""
+
+SEED_ACCOUNTS = [
+    ("cash", "Cash", "asset", "debit"),
+    ("bank", "Bank", "asset", "debit"),
+    ("conductor_cash_clearing", "Cash in Conductor Custody", "asset", "debit"),
+    ("payment_gateway_clearing", "Payment Gateway Clearing", "asset", "debit"),
+    ("accounts_payable", "Accounts Payable", "liability", "credit"),
+    ("tax_payable", "Tax Payable", "liability", "credit"),
+    ("deferred_revenue", "Deferred Revenue", "liability", "credit"),
+    ("passenger_revenue", "Passenger Revenue", "revenue", "credit"),
+    ("fuel_expense", "Fuel Expense", "expense", "debit"),
+    ("maintenance_expense", "Maintenance Expense", "expense", "debit"),
+    ("tire_expense", "Tire Expense", "expense", "debit"),
+    ("brake_expense", "Brake Expense", "expense", "debit"),
+    ("parts_inventory", "Parts Inventory", "asset", "debit"),
+    ("depreciation_expense", "Depreciation Expense", "expense", "debit"),
+    ("insurance_expense", "Insurance Expense", "expense", "debit"),
+    ("overhead_allocation", "Overhead Allocation", "expense", "debit"),
+    ("cash_shortage", "Cash Shortage", "expense", "debit"),
+    ("cash_overage", "Cash Overage", "revenue", "credit"),
+    ("payment_processing_fees", "Payment Processing Fees", "expense", "debit"),
+]
+
+ACTIVE_RESERVATION_STATES = ("held", "confirmed", "checked_in")
+SENSITIVE_ROLES = {"mechanic", "fleet_manager", "finance", "auditor", "admin"}
+FINANCE_ROLES = {"finance", "auditor", "admin"}
+MAINTENANCE_ROLES = {"mechanic", "fleet_manager", "finance", "auditor", "admin"}
+CONDUCTOR_ROLES = {"conductor", "fleet_manager", "admin"}
+
+
+class Store:
+    def __init__(self, db_path: str | os.PathLike[str] | None = None):
+        self.db_path = str(db_path or os.getenv("BUS_FLEET_DB", "sandbox.db"))
+        self._lock = threading.RLock()
+        self._secret = os.getenv("BUS_FLEET_SANDBOX_TOKEN", "sandbox-only-qr-secret").encode("utf-8")
+        self.init()
+
+    # ---------- connection + event infrastructure ----------
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path, timeout=10, check_same_thread=False, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=5000")
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def init(self) -> None:
+        if self.db_path != ":memory:":
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        with self._lock, self.connect() as conn:
+            conn.executescript(SCHEMA)
+            # Additive sandbox migrations for disposable databases created by earlier prototype versions.
+            def ensure_column(table: str, column: str, declaration: str) -> None:
+                existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                if column not in existing:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+
+            ensure_column("scheduled_trips", "origin", "TEXT")
+            ensure_column("scheduled_trips", "destination", "TEXT")
+            ensure_column("scheduled_trips", "bus_type", "TEXT")
+            ensure_column("scheduled_trips", "trip_code", "TEXT")
+            ensure_column("scheduled_trips", "operator", "TEXT")
+            ensure_column("scheduled_trips", "amenities_json", "TEXT NOT NULL DEFAULT '[]'")
+            ensure_column("reservations", "pickup", "TEXT")
+            ensure_column("reservations", "dropoff", "TEXT")
+            ensure_column("reservations", "passenger_count", "INTEGER NOT NULL DEFAULT 1 CHECK(passenger_count >= 1)")
+            # Migrate trip_auto_detection: allow NULL trip_id (auto-detect happens before trip exists)
+            try:
+                ti = conn.execute("PRAGMA table_info(trip_auto_detection)").fetchall()
+                if any(row["name"] == "trip_id" and row["notnull"] == 1 for row in ti):
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS trip_auto_detection_new (
+                            detection_id TEXT PRIMARY KEY,
+                            trip_id TEXT,
+                            vehicle_id TEXT NOT NULL,
+                            detection_type TEXT NOT NULL CHECK(detection_type IN ('trip_start', 'trip_end')),
+                            trigger_reason TEXT NOT NULL,
+                            geofence_id TEXT,
+                            latitude REAL,
+                            longitude REAL,
+                            timestamp TEXT NOT NULL,
+                            source TEXT NOT NULL DEFAULT 'system_auto',
+                            confirmed INTEGER NOT NULL DEFAULT 0,
+                            confirmed_by TEXT,
+                            confirmed_at TEXT,
+                            created_at TEXT NOT NULL
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO trip_auto_detection_new
+                        SELECT detection_id,trip_id,vehicle_id,detection_type,trigger_reason,
+                               geofence_id,latitude,longitude,timestamp,source,confirmed,
+                               confirmed_by,confirmed_at,created_at
+                        FROM trip_auto_detection
+                        """
+                    )
+                    conn.execute("DROP TABLE trip_auto_detection")
+                    conn.execute("ALTER TABLE trip_auto_detection_new RENAME TO trip_auto_detection")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_auto_detect_trip ON trip_auto_detection(trip_id)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_auto_detect_vehicle ON trip_auto_detection(vehicle_id, timestamp)")
+            except Exception:
+                pass
+            # Migrate checkpoint_schedules: add vehicle_id column if missing
+            try:
+                cs = conn.execute("PRAGMA table_info(checkpoint_schedules)").fetchall()
+                if cs and not any(row["name"] == "vehicle_id" for row in cs):
+                    conn.execute("ALTER TABLE checkpoint_schedules ADD COLUMN vehicle_id TEXT")
+                    # Backfill vehicle_id from trips table
+                    conn.execute(
+                        """
+                        UPDATE checkpoint_schedules
+                        SET vehicle_id = (SELECT vehicle_id FROM trips WHERE trips.trip_id = checkpoint_schedules.trip_id)
+                        WHERE vehicle_id IS NULL
+                        """
+                    )
+            except Exception:
+                pass
+            conn.execute("BEGIN")
+            for account, name, account_type, normal_balance in SEED_ACCOUNTS:
+                conn.execute(
+                    "INSERT OR IGNORE INTO ledger_accounts(account,name,account_type,normal_balance) VALUES(?,?,?,?)",
+                    (account, name, account_type, normal_balance),
+                )
+            conn.execute("INSERT OR IGNORE INTO accounting_periods(period,status) VALUES(strftime('%Y-%m','now'),'open')")
+            conn.execute("COMMIT")
+
+    def append_event(
+        self,
+        event_type: str,
+        *,
+        payload: dict[str, Any] | None = None,
+        raw: dict[str, Any] | None = None,
+        event_id: str | None = None,
+        occurred_at: str | None = None,
+        received_at: str | None = None,
+        source: str = "sandbox",
+        vehicle_id: str | None = None,
+        trip_id: str | None = None,
+        stopover_id: str | None = None,
+        correlation_id: str | None = None,
+        causation_id: str | None = None,
+        actor_type: str = "system",
+        actor_id: str = "sandbox",
+        event_version: int = 1,
+    ) -> tuple[bool, str]:
+        event_id = event_id or new_id("event")
+        timestamp = occurred_at or utc_now()
+        received = received_at or utc_now()
+        payload = payload or {}
+        serialized_payload = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+        serialized_raw = json.dumps(raw or payload, sort_keys=True, separators=(",", ":"), default=str)
+        with self._lock, self.connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT OR IGNORE INTO events(
+                    event_id,event_type,event_version,occurred_at,received_at,source,
+                    vehicle_id,trip_id,stopover_id,payload_json,raw_json,correlation_id,
+                    causation_id,actor_type,actor_id,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    event_id,
+                    event_type,
+                    event_version,
+                    timestamp,
+                    received,
+                    source,
+                    vehicle_id,
+                    trip_id,
+                    stopover_id,
+                    serialized_payload,
+                    serialized_raw,
+                    correlation_id,
+                    causation_id,
+                    actor_type,
+                    actor_id,
+                    utc_now(),
+                ),
+            )
+            inserted = cursor.rowcount == 1
+        return inserted, event_id
+
+    def audit(
+        self,
+        event_type: str,
+        *,
+        actor: str = "sandbox",
+        actor_role: str = "system",
+        payload: dict[str, Any] | None = None,
+        vehicle_id: str | None = None,
+        trip_id: str | None = None,
+        correlation_id: str | None = None,
+        causation_id: str | None = None,
+    ) -> None:
+        self.append_event(
+            event_type,
+            payload={**(payload or {}), "actor_role": actor_role},
+            source="audit",
+            actor_type="user" if actor_role != "system" else "system",
+            actor_id=actor,
+            vehicle_id=vehicle_id,
+            trip_id=trip_id,
+            correlation_id=correlation_id,
+            causation_id=causation_id,
+        )
+
+    def events(
+        self,
+        *,
+        event_type: str | None = None,
+        trip_id: str | None = None,
+        vehicle_id: str | None = None,
+        stopover_id: str | None = None,
+        since: str | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM events WHERE 1=1"
+        params: list[Any] = []
+        if event_type:
+            query += " AND event_type=?"
+            params.append(event_type)
+        if trip_id:
+            query += " AND trip_id=?"
+            params.append(trip_id)
+        if vehicle_id:
+            query += " AND vehicle_id=?"
+            params.append(vehicle_id)
+        if stopover_id:
+            query += " AND stopover_id=?"
+            params.append(stopover_id)
+        if since:
+            query += " AND occurred_at>=?"
+            params.append(since)
+        query += " ORDER BY occurred_at DESC LIMIT ?"
+        params.append(min(max(limit, 1), 5000))
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [_event_dict(row) for row in rows]
+
+    def mark_processed(self, consumer: str, event_id: str) -> bool:
+        with self._lock, self.connect() as conn:
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO processed_events(consumer,event_id,processed_at) VALUES(?,?,?)",
+                (consumer, event_id, utc_now()),
+            )
+            return cursor.rowcount == 1
+
+    # ---------- vehicles + tracking ----------
+    def register_vehicle(
+        self,
+        *,
+        bus_number: str,
+        vehicle_id: str | None = None,
+        plate_number: str | None = None,
+        fleet_number: str | None = None,
+        capacity: int = 30,
+        vehicle_model: str | None = None,
+        fuel_type: str | None = None,
+        actor: str = "fleet-test",
+    ) -> dict[str, Any]:
+        if not bus_number.strip():
+            raise ValueError("bus_number is required")
+        require_non_negative(capacity, "capacity")
+        vehicle_id = vehicle_id or new_id("vehicle")
+        now = utc_now()
+        normalized_bus = normalize_bus_number(bus_number)
+        with self._lock, self.connect() as conn:
+            conn.execute("BEGIN")
+            conn.execute(
+                """
+                INSERT INTO vehicles(
+                    vehicle_id,bus_number,bus_number_normalized,plate_number,fleet_number,
+                    capacity,vehicle_model,fuel_type,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(bus_number_normalized) DO UPDATE SET
+                    plate_number=COALESCE(excluded.plate_number,vehicles.plate_number),
+                    fleet_number=COALESCE(excluded.fleet_number,vehicles.fleet_number),
+                    capacity=excluded.capacity,
+                    vehicle_model=COALESCE(excluded.vehicle_model,vehicles.vehicle_model),
+                    fuel_type=COALESCE(excluded.fuel_type,vehicles.fuel_type),
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    vehicle_id,
+                    bus_number.strip(),
+                    normalized_bus,
+                    plate_number,
+                    fleet_number,
+                    capacity,
+                    vehicle_model,
+                    fuel_type,
+                    now,
+                    now,
+                ),
+            )
+            existing = conn.execute("SELECT * FROM vehicles WHERE bus_number_normalized=?", (normalized_bus,)).fetchone()
+            actual_vehicle_id = existing["vehicle_id"]
+            aliases = [
+                ("bus_number", bus_number),
+                ("fleet_number", fleet_number or ""),
+                ("plate_number", plate_number or ""),
+                ("vehicle_number", bus_number),
+            ]
+            for kind, alias in aliases:
+                if not alias.strip():
+                    continue
+                alias_normalized = normalize_bus_number(alias) if kind != "plate_number" else normalize_alias(alias)
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO vehicle_aliases(alias_id,vehicle_id,alias,alias_normalized,alias_kind)
+                    VALUES(?,?,?,?,?)
+                    """,
+                    (new_id("alias"), actual_vehicle_id, alias, alias_normalized, kind),
+                )
+            conn.execute("COMMIT")
+        result = self.get_vehicle(actual_vehicle_id)
+        self.audit("vehicle.registered", actor=actor, payload=result, vehicle_id=actual_vehicle_id)
+        return result
+
+    def get_vehicle(self, vehicle_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM vehicles WHERE vehicle_id=?", (vehicle_id,)).fetchone()
+        if not row:
+            raise KeyError("vehicle not found")
+        return dict(row)
+
+    def list_vehicles(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM vehicles ORDER BY bus_number").fetchall()
+        return [dict(row) for row in rows]
+
+    def find_vehicle_by_number(self, bus_number: str) -> dict[str, Any] | None:
+        normalized = normalize_bus_number(bus_number)
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM vehicles WHERE bus_number_normalized=?", (normalized,)).fetchone()
+            if not row:
+                alias = conn.execute(
+                    """
+                    SELECT v.* FROM vehicles v
+                    JOIN vehicle_aliases a ON a.vehicle_id=v.vehicle_id
+                    WHERE a.alias_normalized=? OR a.alias_normalized=?
+                    LIMIT 1
+                    """,
+                    (normalized, normalize_alias(bus_number)),
+                ).fetchone()
+                row = alias
+        return dict(row) if row else None
+
+    def record_location(
+        self,
+        *,
+        vehicle_id: str,
+        latitude: float,
+        longitude: float,
+        timestamp: str | None = None,
+        received_at: str | None = None,
+        event_id: str | None = None,
+        trip_id: str | None = None,
+        accuracy_meters: float | None = None,
+        speed_meters_per_second: float | None = None,
+        heading_degrees: float | None = None,
+        odometer: float | None = None,
+        sequence: int | None = None,
+        source: str = "android_phone",
+        device_id: str | None = None,
+        raw: dict[str, Any] | None = None,
+    ) -> tuple[bool, str]:
+        if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+            raise ValueError("invalid latitude/longitude")
+        if accuracy_meters is not None and accuracy_meters < 0:
+            raise ValueError("accuracy_meters cannot be negative")
+        if odometer is not None and odometer < 0:
+            raise ValueError("odometer cannot be negative")
+        event_id = event_id or new_id("location")
+        occurred_at = timestamp or utc_now()
+        received_at = received_at or utc_now()
+        parse_timestamp(occurred_at)
+        source_timestamp = occurred_at
+
+        with self._lock, self.connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT OR IGNORE INTO location_events(
+                    event_id,vehicle_id,trip_id,timestamp,received_at,latitude,longitude,
+                    accuracy_meters,speed_meters_per_second,heading_degrees,odometer,sequence,
+                    source,device_id,raw_json,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    event_id,
+                    vehicle_id,
+                    trip_id,
+                    occurred_at,
+                    received_at,
+                    latitude,
+                    longitude,
+                    accuracy_meters,
+                    speed_meters_per_second,
+                    heading_degrees,
+                    odometer,
+                    sequence,
+                    source,
+                    device_id,
+                    json.dumps(raw or {}, default=str),
+                    utc_now(),
+                ),
+            )
+            inserted = cursor.rowcount == 1
+            if inserted:
+                current = conn.execute("SELECT source_timestamp FROM vehicle_current_location WHERE vehicle_id=?", (vehicle_id,)).fetchone()
+                should_update = current is None or parse_timestamp(occurred_at) >= parse_timestamp(current["source_timestamp"])
+                if should_update:
+                    conn.execute(
+                        """
+                        INSERT INTO vehicle_current_location(
+                            vehicle_id,trip_id,timestamp,received_at,latitude,longitude,accuracy_meters,
+                            speed_meters_per_second,heading_degrees,odometer,source,source_timestamp,updated_at
+                        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        ON CONFLICT(vehicle_id) DO UPDATE SET
+                            trip_id=excluded.trip_id,timestamp=excluded.timestamp,received_at=excluded.received_at,
+                            latitude=excluded.latitude,longitude=excluded.longitude,accuracy_meters=excluded.accuracy_meters,
+                            speed_meters_per_second=excluded.speed_meters_per_second,heading_degrees=excluded.heading_degrees,
+                            odometer=excluded.odometer,source=excluded.source,source_timestamp=excluded.source_timestamp,
+                            updated_at=excluded.updated_at
+                        """,
+                        (
+                            vehicle_id,
+                            trip_id,
+                            occurred_at,
+                            received_at,
+                            latitude,
+                            longitude,
+                            accuracy_meters,
+                            speed_meters_per_second,
+                            heading_degrees,
+                            odometer,
+                            source,
+                            source_timestamp,
+                            utc_now(),
+                        ),
+                    )
+
+        if inserted:
+            self.append_event(
+                "vehicle.location",
+                payload={
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "accuracy_meters": accuracy_meters,
+                    "speed_meters_per_second": speed_meters_per_second,
+                    "heading_degrees": heading_degrees,
+                    "odometer": odometer,
+                    "sequence": sequence,
+                },
+                raw=raw,
+                event_id=event_id,
+                occurred_at=occurred_at,
+                received_at=received_at,
+                source=source,
+                vehicle_id=vehicle_id,
+                trip_id=trip_id,
+                actor_type="device",
+                actor_id=device_id or source,
+            )
+        return inserted, event_id
+
+    def vehicle_location_by_number(self, bus_number: str, *, stale_after_seconds: int = 60) -> dict[str, Any]:
+        vehicle = self.find_vehicle_by_number(bus_number)
+        query_value = bus_number
+        if not vehicle:
+            return {
+                "query": query_value,
+                "tracking_status": "not_found",
+                "measured": False,
+                "unknowns": ["vehicle_not_found"],
+            }
+        return self.vehicle_location(vehicle["vehicle_id"], stale_after_seconds=stale_after_seconds, query=query_value)
+
+    def vehicle_location(self, vehicle_id: str, *, stale_after_seconds: int = 60, query: str | None = None) -> dict[str, Any]:
+        vehicle = self.get_vehicle(vehicle_id)
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM vehicle_current_location WHERE vehicle_id=?", (vehicle_id,)).fetchone()
+            active_trip = conn.execute(
+                "SELECT * FROM trips WHERE vehicle_id=? AND status='active' ORDER BY started_at DESC LIMIT 1",
+                (vehicle_id,),
+            ).fetchone()
+        base = {
+            "query": query or vehicle["bus_number"],
+            "vehicle_id": vehicle_id,
+            "bus_number": vehicle["bus_number"],
+            "fleet_number": vehicle.get("fleet_number"),
+            "plate_number": vehicle.get("plate_number"),
+            "vehicle_status": vehicle["status"],
+            "trip_id": active_trip["trip_id"] if active_trip else None,
+            "conductor_id": active_trip["conductor_id"] if active_trip else None,
+            "route": active_trip["route_name"] if active_trip else None,
+            "source": None,
+            "accuracy_meters": None,
+            "speed_meters_per_second": None,
+            "heading_degrees": None,
+            "occupancy": None,
+            "measured": False,
+        }
+        if not row:
+            return {**base, "tracking_status": "no_live_data", "unknowns": ["location", "last_updated", "trip"]}
+        last_updated = parse_timestamp(row["source_timestamp"])
+        stale_seconds = max(0, int((datetime.now(timezone.utc) - last_updated).total_seconds()))
+        stale = stale_seconds > stale_after_seconds
+        tracking_status = "stale" if stale else ("on_trip" if active_trip else "idle")
+        return {
+            **base,
+            "tracking_status": tracking_status,
+            "location": {"latitude": row["latitude"], "longitude": row["longitude"]},
+            "last_updated": row["source_timestamp"],
+            "received_at": row["received_at"],
+            "last_update_age_seconds": stale_seconds,
+            "stale": stale,
+            "stale_after_seconds": stale_after_seconds,
+            "source": row["source"],
+            "accuracy_meters": row["accuracy_meters"],
+            "speed_meters_per_second": row["speed_meters_per_second"],
+            "heading_degrees": row["heading_degrees"],
+            "odometer": row["odometer"],
+            "measured": True,
+            "value_type": "measured_gps_with_staleness; location accuracy not guaranteed",
+            "unknowns": [],
+        }
+
+    def location_history(self, vehicle_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM location_events WHERE vehicle_id=? ORDER BY timestamp DESC LIMIT ?",
+                (vehicle_id, min(max(limit, 1), 5000)),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def trip_location_history(self, trip_id: str, *, limit: int = 1000) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM location_events WHERE trip_id=? ORDER BY timestamp LIMIT ?",
+                (trip_id, min(max(limit, 1), 5000)),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # ---------- provincial trip + stopover ----------
+    def start_trip(
+        self,
+        *,
+        vehicle_id: str,
+        conductor_id: str = "conductor-test",
+        driver_id: str | None = None,
+        route_name: str | None = None,
+        province: str | None = None,
+        trip_id: str | None = None,
+        occupancy_start: int = 0,
+        odometer_start: float | None = None,
+        actor: str = "conductor-test",
+    ) -> dict[str, Any]:
+        self.get_vehicle(vehicle_id)
+        require_non_negative(occupancy_start, "occupancy_start")
+        trip_id = trip_id or new_id("trip")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO trips(
+                    trip_id,vehicle_id,conductor_id,driver_id,route_name,province,started_at,
+                    status,occupancy_start,odometer_start,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (trip_id, vehicle_id, conductor_id, driver_id, route_name, province, now, "active", occupancy_start, odometer_start, now, now),
+            )
+            conn.execute("UPDATE vehicles SET status='in_service',updated_at=? WHERE vehicle_id=?", (now, vehicle_id))
+        self.audit("trip.started", actor=actor, payload={"conductor_id": conductor_id, "route_name": route_name}, vehicle_id=vehicle_id, trip_id=trip_id)
+        return self.get_trip(trip_id)
+
+    def get_trip(self, trip_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM trips WHERE trip_id=?", (trip_id,)).fetchone()
+        if not row:
+            raise KeyError("trip not found")
+        return dict(row)
+
+    def list_trips(self, *, vehicle_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+        query = "SELECT * FROM trips WHERE 1=1"
+        params: list[Any] = []
+        if vehicle_id:
+            query += " AND vehicle_id=?"
+            params.append(vehicle_id)
+        if status:
+            query += " AND status=?"
+            params.append(status)
+        query += " ORDER BY started_at DESC"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def end_trip(
+        self,
+        trip_id: str,
+        *,
+        occupancy_end: int | None = None,
+        odometer_end: float | None = None,
+        actor: str = "conductor-test",
+    ) -> dict[str, Any]:
+        trip = self.get_trip(trip_id)
+        if occupancy_end is not None:
+            require_non_negative(occupancy_end, "occupancy_end")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                "UPDATE trips SET ended_at=?,status='completed',occupancy_end=?,odometer_end=?,updated_at=? WHERE trip_id=?",
+                (now, occupancy_end, odometer_end, now, trip_id),
+            )
+            conn.execute("UPDATE vehicles SET status='available',updated_at=? WHERE vehicle_id=?", (now, trip["vehicle_id"]))
+        self.audit("trip.completed", actor=actor, payload={"occupancy_end": occupancy_end, "odometer_end": odometer_end}, vehicle_id=trip["vehicle_id"], trip_id=trip_id)
+        return self.get_trip(trip_id)
+
+    # ---------- conductor checkpoint (Phase 0) ----------
+    def add_occupancy_checkpoint(
+        self,
+        trip_id: str,
+        *,
+        total_onboard: int,
+        checkpoint_name: str = "conductor_triggered_midpoint",
+        latitude: float | None = None,
+        longitude: float | None = None,
+        accuracy_meters: float | None = None,
+        evidence_ids: list[str] | None = None,
+        actor: str = "conductor-test",
+    ) -> dict[str, Any]:
+        trip = self.get_trip(trip_id)
+        require_non_negative(total_onboard, "total_onboard")
+        if latitude is not None and not (-90 <= latitude <= 90):
+            raise ValueError("invalid latitude")
+        if longitude is not None and not (-180 <= longitude <= 180):
+            raise ValueError("invalid longitude")
+        checkpoint_id = new_id("checkpoint")
+        now = utc_now()
+        # Get current GPS location if available
+        vehicle_id = trip["vehicle_id"]
+        with self.connect() as conn:
+            gps = conn.execute(
+                "SELECT * FROM vehicle_current_location WHERE vehicle_id=? ORDER BY updated_at DESC LIMIT 1",
+                (vehicle_id,),
+            ).fetchone()
+        lat = latitude
+        lon = longitude
+        acc = accuracy_meters
+        source = "conductor"
+        confidence = None
+        unknowns: list[str] = []
+        source_disagreement: list[str] = []
+        if gps:
+            if lat is None:
+                lat = gps["latitude"]
+                unknowns.append("latitude")
+                source = "gps"
+            if lon is None:
+                lon = gps["longitude"]
+                unknowns.append("longitude")
+                source = "gps"
+            if acc is None:
+                acc = gps["accuracy_meters"] if gps["accuracy_meters"] is not None else None
+                unknowns.append("accuracy_meters")
+            confidence = 0.7 if acc is not None and acc <= 30 else 0.4
+        else:
+            unknowns.extend(["latitude", "longitude", "accuracy_meters"])
+            confidence = 0.0
+        # Build projected occupancy from prior stopovers
+        stopovers = self.list_stopovers(trip_id)
+        projected_onboard = None
+        boarding_total = 0
+        alighting_total = 0
+        for s in stopovers:
+            b = s.get("boarding") or 0
+            a = s.get("alighting") or 0
+            boarding_total += b
+            alighting_total += a
+        projected_onboard = boarding_total - alighting_total
+        if projected_onboard is not None and projected_onboard != total_onboard:
+            source_disagreement.append("occupancy_mismatch")
+        if total_onboard == 0:
+            unknowns.append("total_onboard_zero")
+        # Revenue context
+        revenue_total = sum(int(s.get("revenue_minor") or 0) for s in stopovers if s.get("revenue_minor") is not None)
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO occupancy_checkpoints(
+                    checkpoint_id,trip_id,vehicle_id,conductor_id,total_onboard,checkpoint_name,
+                    timestamp,latitude,longitude,accuracy_meters,source,confidence,
+                    evidence_json,source_disagreement_json,unknowns_json,currency,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    checkpoint_id,
+                    trip_id,
+                    vehicle_id,
+                    actor,
+                    total_onboard,
+                    checkpoint_name,
+                    now,
+                    lat,
+                    lon,
+                    acc,
+                    source,
+                    confidence,
+                    json.dumps(evidence_ids or []),
+                    json.dumps(source_disagreement),
+                    json.dumps(unknowns),
+                    trip.get("currency", "USD"),
+                    now,
+                ),
+            )
+        self.append_event(
+            "occupancy.checkpoint",
+            payload={
+                "checkpoint_id": checkpoint_id,
+                "trip_id": trip_id,
+                "total_onboard": total_onboard,
+                "projected_onboard": projected_onboard,
+                "latitude": lat,
+                "longitude": lon,
+                "accuracy_meters": acc,
+                "source": source,
+                "confidence": confidence,
+                "unknowns": unknowns,
+                "source_disagreement": source_disagreement,
+                "revenue_minor_total": revenue_total,
+            },
+            occurred_at=now,
+            source=source,
+            vehicle_id=vehicle_id,
+            trip_id=trip_id,
+            actor_type="user",
+            actor_id=actor,
+        )
+        return self.get_occupancy_checkpoint(checkpoint_id)
+
+    def get_occupancy_checkpoint(self, checkpoint_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM occupancy_checkpoints WHERE checkpoint_id=?", (checkpoint_id,)).fetchone()
+        if not row:
+            raise KeyError("checkpoint not found")
+        return {
+            "checkpoint_id": row["checkpoint_id"],
+            "trip_id": row["trip_id"],
+            "vehicle_id": row["vehicle_id"],
+            "conductor_id": row["conductor_id"],
+            "total_onboard": row["total_onboard"],
+            "checkpoint_name": row["checkpoint_name"],
+            "timestamp": row["timestamp"],
+            "latitude": row["latitude"],
+            "longitude": row["longitude"],
+            "accuracy_meters": row["accuracy_meters"],
+            "source": row["source"],
+            "confidence": row["confidence"],
+            "evidence_ids": json.loads(row["evidence_json"] or "[]"),
+            "source_disagreement": json.loads(row["source_disagreement_json"] or "[]"),
+            "unknowns": json.loads(row["unknowns_json"] or "[]"),
+            "currency": row["currency"],
+            "created_at": row["created_at"],
+        }
+
+    def list_occupancy_checkpoints(self, trip_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM occupancy_checkpoints WHERE trip_id=? ORDER BY timestamp",
+                (trip_id,),
+            ).fetchall()
+        return [self.get_occupancy_checkpoint(row["checkpoint_id"]) for row in rows]
+
+    # ---------- Auto checkpoint scheduling (3-4 random checkpoints per trip) ----------
+
+    def schedule_checkpoints_for_trip(
+        self,
+        *,
+        trip_id: str,
+        checkpoint_count: int = 4,
+    ) -> dict[str, Any]:
+        trip = self.get_trip(trip_id)
+        from datetime import timedelta as _td
+        started = parse_timestamp(trip["started_at"])
+        ended = parse_timestamp(trip.get("ended_at") or utc_now())
+        duration = max(0, int((ended - started).total_seconds()))
+        if duration < 600:
+            checkpoint_count = 1
+        elif duration < 1800:
+            checkpoint_count = 2
+        elif duration < 3600:
+            checkpoint_count = 3
+        else:
+            checkpoint_count = min(4, checkpoint_count)
+
+        import random
+        schedules: list[dict[str, Any]] = []
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            for i in range(checkpoint_count):
+                offset = random.randint(60, max(60, duration - 60)) if duration > 120 else 60
+                scheduled_at = (started + _td(seconds=offset)).isoformat()
+                schedule_id = new_id("chkpt_sched")
+                conn.execute(
+                    """
+                    INSERT INTO checkpoint_schedules(
+                        schedule_id,trip_id,vehicle_id,checkpoint_sequence,scheduled_at,
+                        status,created_at
+                    ) VALUES(?,?,?,?,?,?,?)
+                    """,
+                    (schedule_id, trip_id, trip["vehicle_id"], i + 1, scheduled_at, "pending", now),
+                )
+                schedules.append(
+                    {
+                        "schedule_id": schedule_id,
+                        "trip_id": trip_id,
+                        "checkpoint_sequence": i + 1,
+                        "scheduled_at": scheduled_at,
+                        "status": "pending",
+                    }
+                )
+        return {
+            "trip_id": trip_id,
+            "checkpoint_count": len(schedules),
+            "schedules": schedules,
+        }
+
+    def get_pending_checkpoints(self, trip_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM checkpoint_schedules
+                WHERE trip_id=? AND status='pending'
+                ORDER BY checkpoint_sequence
+                """,
+                (trip_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def input_checkpoint_total_onboard(
+        self,
+        *,
+        schedule_id: str,
+        total_onboard: int,
+        conductor_id: str,
+    ) -> dict[str, Any]:
+        require_non_negative(total_onboard, "total_onboard")
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM checkpoint_schedules WHERE schedule_id=?", (schedule_id,)
+            ).fetchone()
+        if not row:
+            raise KeyError("checkpoint schedule not found")
+        if row["status"] != "pending":
+            return {
+                "schedule_id": schedule_id,
+                "status": row["status"],
+                "message": "checkpoint already completed or cancelled",
+            }
+        trip_id = row["trip_id"]
+        trip = self.get_trip(trip_id)
+        now = utc_now()
+        # Get current GPS location if available
+        with self.connect() as conn:
+            gps = conn.execute(
+                "SELECT * FROM vehicle_current_location WHERE vehicle_id=? ORDER BY updated_at DESC LIMIT 1",
+                (row["vehicle_id"] if "vehicle_id" in row.keys() else "",),
+            ).fetchone()
+        lat = gps["latitude"] if gps else None
+        lon = gps["longitude"] if gps else None
+        acc = gps["accuracy_meters"] if gps else None
+        source = "gps" if gps else "conductor"
+        confidence = 0.7 if acc is not None and acc <= 30 else 0.4
+        unknowns: list[str] = []
+        if not gps:
+            unknowns.extend(["latitude", "longitude", "accuracy_meters"])
+        # Create the actual checkpoint
+        checkpoint_id = new_id("checkpoint")
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE checkpoint_schedules
+                SET status='completed',completed_at=?,total_onboard=?
+                WHERE schedule_id=?
+                """,
+                (now, total_onboard, schedule_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO occupancy_checkpoints(
+                    checkpoint_id,trip_id,vehicle_id,conductor_id,total_onboard,checkpoint_name,
+                    timestamp,latitude,longitude,accuracy_meters,source,confidence,
+                    evidence_json,source_disagreement_json,unknowns_json,currency,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    checkpoint_id,
+                    trip_id,
+                    row["vehicle_id"],
+                    conductor_id,
+                    total_onboard,
+                    "conductor_triggered_midpoint",
+                    now,
+                    lat,
+                    lon,
+                    acc,
+                    source,
+                    confidence,
+                    json.dumps([]),
+                    json.dumps([]),
+                    json.dumps(unknowns),
+                    trip.get("currency", "USD"),
+                    now,
+                ),
+            )
+        self.append_event(
+            "occupancy.checkpoint",
+            payload={
+                "checkpoint_id": checkpoint_id,
+                "schedule_id": schedule_id,
+                "trip_id": trip_id,
+                "total_onboard": total_onboard,
+                "latitude": lat,
+                "longitude": lon,
+                "source": source,
+                "confidence": confidence,
+                "unknowns": unknowns,
+            },
+            occurred_at=now,
+            source=source,
+            vehicle_id=row["vehicle_id"],
+            trip_id=trip_id,
+            actor_type="user",
+            actor_id=conductor_id,
+        )
+        return {
+            "schedule_id": schedule_id,
+            "checkpoint_id": checkpoint_id,
+            "trip_id": trip_id,
+            "total_onboard": total_onboard,
+            "status": "completed",
+            "timestamp": now,
+            "unknowns": unknowns,
+        }
+
+    # ---------- Issue anonymous onboarding ticket (walk-on passenger) ----------
+
+    def issue_onboarding_ticket(
+        self,
+        *,
+        trip_id: str,
+        conductor_id: str,
+        ticket_id: str | None = None,
+        boarding_location_name: str | None = None,
+        latitude: float | None = None,
+        longitude: float | None = None,
+        accuracy_meters: float | None = None,
+        expires_in_minutes: int | None = None,
+    ) -> dict[str, Any]:
+        trip = self.get_trip(trip_id)
+        ticket_id = ticket_id or new_id("ticket")
+        version = 1
+        random_value = secrets.token_urlsafe(12)
+        payload = f"{ticket_id}.{version}.{random_value}"
+        signature = hmac.new(self._secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        now = utc_now()
+        expires_at = None
+        if expires_in_minutes is not None:
+            from datetime import timedelta as _td
+            expires_at = (datetime.now(timezone.utc) + _td(minutes=expires_in_minutes)).isoformat()
+        lat = latitude
+        lon = longitude
+        acc = accuracy_meters
+        source = "conductor"
+        unknowns: list[str] = []
+        with self.connect() as conn:
+            gps = conn.execute(
+                "SELECT * FROM vehicle_current_location WHERE vehicle_id=? ORDER BY updated_at DESC LIMIT 1",
+                (trip["vehicle_id"],),
+            ).fetchone()
+            if gps:
+                if lat is None:
+                    lat = gps["latitude"]
+                    unknowns.append("latitude")
+                    source = "gps"
+                if lon is None:
+                    lon = gps["longitude"]
+                    unknowns.append("longitude")
+                    source = "gps"
+                if acc is None:
+                    acc = gps["accuracy_meters"] if gps["accuracy_meters"] is not None else None
+                    unknowns.append("accuracy_meters")
+            else:
+                unknowns.extend(["latitude", "longitude", "accuracy_meters"])
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO onboarding_tickets(
+                    ticket_id,trip_id,vehicle_id,conductor_id,version,random,signature,
+                    boarding_location_name,boarding_latitude,boarding_longitude,
+                    boarding_accuracy_meters,boarding_timestamp,expires_at,status,evidence_json,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    ticket_id,
+                    trip_id,
+                    trip["vehicle_id"],
+                    conductor_id,
+                    version,
+                    random_value,
+                    signature,
+                    boarding_location_name,
+                    lat,
+                    lon,
+                    acc,
+                    now,
+                    expires_at,
+                    "issued",
+                    json.dumps([]),
+                    now,
+                ),
+            )
+        self.append_event(
+            "ticket.onboarding_issued",
+            payload={
+                "ticket_id": ticket_id,
+                "trip_id": trip_id,
+                "version": version,
+                "boarding_location_name": boarding_location_name,
+                "boarding_timestamp": now,
+                "expires_at": expires_at,
+                "unknowns": unknowns,
+            },
+            occurred_at=now,
+            source=source,
+            vehicle_id=trip["vehicle_id"],
+            trip_id=trip_id,
+            actor_type="user",
+            actor_id=conductor_id,
+        )
+        return {
+            "ticket_id": ticket_id,
+            "trip_id": trip_id,
+            "version": version,
+            "random": random_value,
+            "signature": signature,
+            "boarding_timestamp": now,
+            "expires_at": expires_at,
+            "status": "issued",
+            "boarding_location_name": boarding_location_name,
+            "boarding_latitude": lat,
+            "boarding_longitude": lon,
+            "boarding_accuracy_meters": acc,
+            "unknowns": unknowns,
+        }
+
+    # ---------- Stopover type input (popup when bus stops 5+ min) ----------
+
+    def input_stopover_type(
+        self,
+        *,
+        stopover_id: str,
+        stopover_type: str,
+        note: str | None = None,
+        conductor_id: str = "conductor-test",
+    ) -> dict[str, Any]:
+        if stopover_type not in STOPOVER_TYPES:
+            raise ValueError("invalid stopover_type")
+        current = self.get_stopover(stopover_id)
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                "UPDATE stopovers SET stopover_type=?,conditional_reason=?,updated_at=? WHERE stopover_id=?",
+                (stopover_type, note, now, stopover_id),
+            )
+        self.append_event(
+            "stopover.type_confirmed",
+            payload={
+                "stopover_id": stopover_id,
+                "stopover_type": stopover_type,
+                "note": note,
+                "previous_type": current.get("stopover_type"),
+            },
+            occurred_at=now,
+            source="conductor",
+            vehicle_id=current["vehicle_id"],
+            trip_id=current["trip_id"],
+            stopover_id=stopover_id,
+            actor_type="user",
+            actor_id=conductor_id,
+        )
+        return self.get_stopover(stopover_id)
+
+    # ---------- Auto stopover detection from GPS (5+ min stops) ----------
+
+    def auto_detect_stopover_from_gps(
+        self,
+        *,
+        trip_id: str,
+        vehicle_id: str,
+        start_time: str,
+        end_time: str | None = None,
+        duration_seconds: int | None = None,
+        latitude: float | None = None,
+        longitude: float | None = None,
+        accuracy_meters: float | None = None,
+        source: str = "gps_auto",
+    ) -> dict[str, Any]:
+        """Create a candidate stopover from GPS data when bus stops 5+ minutes.
+        Stopover type remains unknown until conductor/driver confirms via popup."""
+        trip = self.get_trip(trip_id)
+        if duration_seconds is not None and duration_seconds < 300:
+            raise ValueError("stopover must be at least 300 seconds (5 minutes)")
+        stopover_id = new_id("stopover")
+        now = utc_now()
+        start_dt = parse_timestamp(start_time)
+        if end_time is None and duration_seconds is not None:
+            end_time = (start_dt + timedelta(seconds=duration_seconds)).isoformat()
+        if duration_seconds is None and end_time:
+            duration_seconds = max(0, int((parse_timestamp(end_time) - start_dt).total_seconds()))
+        with self._lock, self.connect() as conn:
+            sequence_row = conn.execute(
+                "SELECT COALESCE(MAX(stopover_sequence),0)+1 AS next FROM stopovers WHERE trip_id=?",
+                (trip_id,),
+            ).fetchone()
+            sequence = int(sequence_row["next"])
+            conn.execute(
+                """
+                INSERT INTO stopovers(
+                    stopover_id,trip_id,vehicle_id,stopover_sequence,start_time,end_time,duration_seconds,
+                    latitude,longitude,accuracy_meters,location_name,location_name_source,stopover_type,
+                    type_confidence,detection_status,boarding,alighting,occupancy_before,occupancy_after,
+                    paying,free,rejected,revenue_minor,revenue_recorded,counts_recorded,payment_type,fare_type,
+                    currency,conditional_reason,note,source,evidence_json,conductor_confirmed,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    stopover_id,
+                    trip_id,
+                    vehicle_id,
+                    sequence,
+                    start_dt.isoformat(),
+                    end_time,
+                    duration_seconds,
+                    latitude,
+                    longitude,
+                    accuracy_meters,
+                    None,
+                    "unknown",
+                    "unknown",
+                    0.0,
+                    "candidate",
+                    None, None, None, None,
+                    None, None, None,
+                    None, 0, 0,
+                    "unknown", "unknown",
+                    trip.get("currency", "USD"),
+                    None, None,
+                    source,
+                    json.dumps([]),
+                    0,
+                    now,
+                    now,
+                ),
+            )
+        self.append_event(
+            "stopover.auto_detected",
+            payload={
+                "stopover_id": stopover_id,
+                "trip_id": trip_id,
+                "start_time": start_dt.isoformat(),
+                "end_time": end_time,
+                "duration_seconds": duration_seconds,
+                "latitude": latitude,
+                "longitude": longitude,
+                "source": source,
+                "detection_status": "candidate",
+            },
+            occurred_at=start_dt.isoformat(),
+            source=source,
+            vehicle_id=vehicle_id,
+            trip_id=trip_id,
+            stopover_id=stopover_id,
+            actor_type="system",
+            actor_id="system",
+        )
+        return {
+            "stopover_id": stopover_id,
+            "trip_id": trip_id,
+            "start_time": start_dt.isoformat(),
+            "end_time": end_time,
+            "duration_seconds": duration_seconds,
+            "stopover_type": "unknown",
+            "detection_status": "candidate",
+            "note": "Stopover detected from GPS (5+ min halt). Conductor/driver must confirm stopover type via popup.",
+        }
+
+    # ---------- conductor-collected cash (Phase 0) ----------
+    def record_walk_on_payment(
+        self,
+        trip_id: str,
+        *,
+        conductor_id: str,
+        paying: int = 1,
+        revenue_minor: int | None = None,
+        currency: str = "USD",
+        payment_type: str = "cash",
+        fare_source: str = "conductor_passenger_agreement",
+        suggested_fare_minor: int | None = None,
+        agreed_fare_minor: int | None = None,
+        free: int | None = None,
+        rejected: int | None = None,
+        receipt_reference: str | None = None,
+        latitude: float | None = None,
+        longitude: float | None = None,
+        accuracy_meters: float | None = None,
+        evidence_ids: list[str] | None = None,
+        actor: str = "conductor-test",
+    ) -> dict[str, Any]:
+        trip = self.get_trip(trip_id)
+        require_non_negative(paying, "paying")
+        if revenue_minor is not None:
+            require_minor_unit(revenue_minor, "revenue_minor")
+        if suggested_fare_minor is not None:
+            require_minor_unit(suggested_fare_minor, "suggested_fare_minor")
+        if agreed_fare_minor is not None:
+            require_minor_unit(agreed_fare_minor, "agreed_fare_minor")
+        if free is not None:
+            require_non_negative(free, "free")
+        if rejected is not None:
+            require_non_negative(rejected, "rejected")
+        collection_id = new_id("collection")
+        now = utc_now()
+        lat = latitude
+        lon = longitude
+        acc = accuracy_meters
+        source = "conductor"
+        unknowns: list[str] = []
+        with self.connect() as conn:
+            gps = conn.execute(
+                "SELECT * FROM vehicle_current_location WHERE vehicle_id=? ORDER BY updated_at DESC LIMIT 1",
+                (trip["vehicle_id"],),
+            ).fetchone()
+            if gps:
+                if lat is None:
+                    lat = gps["latitude"]
+                    unknowns.append("latitude")
+                    source = "gps"
+                if lon is None:
+                    lon = gps["longitude"]
+                    unknowns.append("longitude")
+                    source = "gps"
+                if acc is None:
+                    acc = gps["accuracy_meters"] if gps["accuracy_meters"] is not None else None
+                    unknowns.append("accuracy_meters")
+            else:
+                unknowns.extend(["latitude", "longitude", "accuracy_meters"])
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO conductor_collected_cash(
+                    collection_id,trip_id,conductor_id,stopover_id,amount_minor,currency,
+                    payment_type,fare_source,suggested_fare_minor,agreed_fare_minor,
+                    paying,free,rejected,receipt_qr_id,printable_receipt_issued,
+                    collected_at,location_latitude,location_longitude,location_accuracy_meters,
+                    evidence_json,source,payment_status,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    collection_id,
+                    trip_id,
+                    conductor_id,
+                    None,
+                    revenue_minor,
+                    currency,
+                    payment_type,
+                    fare_source,
+                    suggested_fare_minor,
+                    agreed_fare_minor,
+                    paying,
+                    free,
+                    rejected,
+                    None,
+                    0,
+                    now,
+                    lat,
+                    lon,
+                    acc,
+                    json.dumps(evidence_ids or []),
+                    source,
+                    "conductor_collected_cash_pending_reconciliation",
+                    now,
+                ),
+            )
+        self.append_event(
+            "conductor.cash_collected",
+            payload={
+                "collection_id": collection_id,
+                "trip_id": trip_id,
+                "amount_minor": revenue_minor,
+                "paying": paying,
+                "free": free,
+                "rejected": rejected,
+                "payment_status": "conductor_collected_cash_pending_reconciliation",
+                "fare_source": fare_source,
+                "suggested_fare_minor": suggested_fare_minor,
+                "agreed_fare_minor": agreed_fare_minor,
+                "latitude": lat,
+                "longitude": lon,
+                "accuracy_meters": acc,
+                "unknowns": unknowns,
+            },
+            occurred_at=now,
+            source=source,
+            vehicle_id=trip["vehicle_id"],
+            trip_id=trip_id,
+            actor_type="user",
+            actor_id=conductor_id,
+        )
+        return {
+            "collection_id": collection_id,
+            "trip_id": trip_id,
+            "conductor_id": conductor_id,
+            "amount_minor": revenue_minor,
+            "currency": currency,
+            "payment_type": payment_type,
+            "fare_source": fare_source,
+            "suggested_fare_minor": suggested_fare_minor,
+            "agreed_fare_minor": agreed_fare_minor,
+            "paying": paying,
+            "free": free,
+            "rejected": rejected,
+            "receipt_qr_id": None,
+            "printable_receipt_issued": False,
+            "collected_at": now,
+            "location_latitude": lat,
+            "location_longitude": lon,
+            "location_accuracy_meters": acc,
+            "payment_status": "conductor_collected_cash_pending_reconciliation",
+            "unknowns": unknowns,
+            "created_at": now,
+        }
+
+    # ---------- printable receipt QR (Phase 0) ----------
+    def generate_printable_receipt_qr(
+        self,
+        trip_id: str,
+        *,
+        conductor_id: str,
+        ticket_id: str | None = None,
+        revenue_minor: int | None = None,
+        currency: str = "USD",
+        payment_type: str = "cash",
+        receipt_reference: str | None = None,
+        expires_in_minutes: int | None = None,
+        actor: str = "conductor-test",
+    ) -> dict[str, Any]:
+        trip = self.get_trip(trip_id)
+        if revenue_minor is not None:
+            require_minor_unit(revenue_minor, "revenue_minor")
+        receipt_qr_id = new_id("receipt_qr")
+        receipt_id = new_id("receipt")
+        version = 1
+        random_value = secrets.token_urlsafe(12)
+        payload = f"{receipt_id}.{version}.{random_value}"
+        signature = hmac.new(self._secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        now = utc_now()
+        expires_at = None
+        if expires_in_minutes is not None:
+            from datetime import timedelta as _td
+            expires_at = (datetime.now(timezone.utc) + _td(minutes=expires_in_minutes)).isoformat()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO printable_receipt_qrs(
+                    receipt_qr_id,receipt_id,trip_id,vehicle_id,conductor_id,ticket_id,
+                    payment_transaction_id,payment_event_id,revenue_minor,currency,
+                    payment_type,receipt_reference,version,random,signature,
+                    issued_at,expires_at,status,evidence_json,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    receipt_qr_id,
+                    receipt_id,
+                    trip_id,
+                    trip["vehicle_id"],
+                    conductor_id,
+                    ticket_id,
+                    None,
+                    None,
+                    revenue_minor,
+                    currency,
+                    payment_type,
+                    receipt_reference,
+                    version,
+                    random_value,
+                    signature,
+                    now,
+                    expires_at,
+                    "issued",
+                    json.dumps([]),
+                    now,
+                ),
+            )
+        self.append_event(
+            "receipt.qr_issued",
+            payload={
+                "receipt_qr_id": receipt_qr_id,
+                "receipt_id": receipt_id,
+                "trip_id": trip_id,
+                "version": version,
+                "revenue_minor": revenue_minor,
+                "currency": currency,
+                "payment_type": payment_type,
+                "status": "issued",
+                "expires_at": expires_at,
+            },
+            occurred_at=now,
+            source="server",
+            vehicle_id=trip["vehicle_id"],
+            trip_id=trip_id,
+            actor_type="system",
+            actor_id=actor,
+        )
+        return {
+            "receipt_qr_id": receipt_qr_id,
+            "receipt_id": receipt_id,
+            "trip_id": trip_id,
+            "version": version,
+            "random": random_value,
+            "signature": signature,
+            "issued_at": now,
+            "expires_at": expires_at,
+            "status": "issued",
+            "currency": currency,
+            "revenue_minor": revenue_minor,
+            "payment_type": payment_type,
+        }
+
+    def verify_printable_receipt_qr(
+        self,
+        *,
+        receipt_qr_id: str | None = None,
+        receipt_id: str | None = None,
+        signature: str | None = None,
+    ) -> dict[str, Any]:
+        with self.connect() as conn:
+            if receipt_qr_id:
+                row = conn.execute("SELECT * FROM printable_receipt_qrs WHERE receipt_qr_id=?", (receipt_qr_id,)).fetchone()
+            elif receipt_id:
+                row = conn.execute("SELECT * FROM printable_receipt_qrs WHERE receipt_id=?", (receipt_id,)).fetchone()
+            else:
+                raise ValueError("receipt_qr_id or receipt_id required")
+        if not row:
+            return {"accepted": False, "result": "not_found"}
+        if row["status"] == "revoked":
+            return {"accepted": False, "result": "revoked"}
+        if row["status"] == "used":
+            return {"accepted": False, "result": "already_used"}
+        payload = f"{row['receipt_id']}.{row['version']}.{row['random']}"
+        expected = hmac.new(self._secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        if signature and signature != expected:
+            return {"accepted": False, "result": "invalid_signature"}
+        if row["expires_at"]:
+            from datetime import datetime as _dt
+            exp = parse_timestamp(row["expires_at"])
+            if parse_timestamp(utc_now()) > exp:
+                return {"accepted": False, "result": "expired"}
+        return {
+            "accepted": True,
+            "result": "accepted",
+            "receipt_qr_id": row["receipt_qr_id"],
+            "receipt_id": row["receipt_id"],
+            "trip_id": row["trip_id"],
+            "version": row["version"],
+            "revenue_minor": row["revenue_minor"],
+            "currency": row["currency"],
+            "payment_type": row["payment_type"],
+            "status": row["status"],
+            "issued_at": row["issued_at"],
+            "expires_at": row["expires_at"],
+        }
+
+    # ---------- Fixed vehicle device: geofence (admin-set depot boundary) ----------
+
+    def set_vehicle_geofence(
+        self,
+        *,
+        vehicle_id: str,
+        depot_latitude: float,
+        depot_longitude: float,
+        depot_radius_meters: float,
+        geofence_name: str = "depot",
+        active: bool = True,
+        admin_id: str,
+    ) -> dict[str, Any]:
+        self.get_vehicle(vehicle_id)
+        if not (-90 <= depot_latitude <= 90 and -180 <= depot_longitude <= 180):
+            raise ValueError("invalid depot latitude/longitude")
+        if depot_radius_meters < 50:
+            raise ValueError("depot_radius_meters must be >= 50")
+        geofence_id = new_id("geofence")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO vehicle_geofences(
+                    geofence_id,vehicle_id,depot_latitude,depot_longitude,
+                    depot_radius_meters,geofence_name,active,set_by_admin,set_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    geofence_id,
+                    vehicle_id,
+                    depot_latitude,
+                    depot_longitude,
+                    depot_radius_meters,
+                    geofence_name,
+                    int(active),
+                    admin_id,
+                    now,
+                    now,
+                ),
+            )
+        self.append_event(
+            "vehicle.geofence_set",
+            payload={
+                "geofence_id": geofence_id,
+                "vehicle_id": vehicle_id,
+                "depot_latitude": depot_latitude,
+                "depot_longitude": depot_longitude,
+                "depot_radius_meters": depot_radius_meters,
+                "active": active,
+            },
+            occurred_at=now,
+            source="admin",
+            vehicle_id=vehicle_id,
+            actor_type="user",
+            actor_id=admin_id,
+        )
+        return {
+            "geofence_id": geofence_id,
+            "vehicle_id": vehicle_id,
+            "depot_latitude": depot_latitude,
+            "depot_longitude": depot_longitude,
+            "depot_radius_meters": depot_radius_meters,
+            "geofence_name": geofence_name,
+            "active": active,
+            "set_by_admin": admin_id,
+            "set_at": now,
+        }
+
+    def get_vehicle_geofence(self, vehicle_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM vehicle_geofences WHERE vehicle_id=? AND active=1 ORDER BY set_at DESC LIMIT 1",
+                (vehicle_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "geofence_id": row["geofence_id"],
+            "vehicle_id": row["vehicle_id"],
+            "depot_latitude": row["depot_latitude"],
+            "depot_longitude": row["depot_longitude"],
+            "depot_radius_meters": row["depot_radius_meters"],
+            "geofence_name": row["geofence_name"],
+            "active": bool(row["active"]),
+            "set_by_admin": row["set_by_admin"],
+            "set_at": row["set_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    # ---------- Fixed vehicle device: telemetry (GPS + ignition) ----------
+
+    def record_vehicle_telemetry(
+        self,
+        *,
+        vehicle_id: str,
+        latitude: float,
+        longitude: float,
+        accuracy_meters: float | None = None,
+        speed_meters_per_second: float | None = None,
+        heading_degrees: float | None = None,
+        odometer: float | None = None,
+        engine_on: bool = False,
+        timestamp: str | None = None,
+        event_id: str | None = None,
+        trip_id: str | None = None,
+        source: str = "fixed_device",
+        device_id: str | None = None,
+        raw: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+            raise ValueError("invalid latitude/longitude")
+        occurred_at = timestamp or utc_now()
+        event_id = event_id or new_id("telemetry")
+        inserted, _ = self.record_location(
+            vehicle_id=vehicle_id,
+            latitude=latitude,
+            longitude=longitude,
+            timestamp=occurred_at,
+            event_id=event_id,
+            trip_id=trip_id,
+            accuracy_meters=accuracy_meters,
+            speed_meters_per_second=speed_meters_per_second,
+            heading_degrees=heading_degrees,
+            odometer=odometer,
+            source=source,
+            device_id=device_id,
+            raw=raw,
+        )
+        return {
+            "event_id": event_id,
+            "vehicle_id": vehicle_id,
+            "trip_id": trip_id,
+            "timestamp": occurred_at,
+            "latitude": latitude,
+            "longitude": longitude,
+            "engine_on": engine_on,
+            "inserted": inserted,
+        }
+
+    # ---------- Auto trip detection from geofence ----------
+
+    def auto_detect_trip(
+        self,
+        *,
+        vehicle_id: str,
+        detection_type: str,
+        trigger_reason: str,
+        geofence_id: str | None = None,
+        latitude: float | None = None,
+        longitude: float | None = None,
+        timestamp: str | None = None,
+    ) -> dict[str, Any]:
+        if detection_type not in {"trip_start", "trip_end"}:
+            raise ValueError("invalid detection_type")
+        self.get_vehicle(vehicle_id)
+        detection_id = new_id("autodetect")
+        occurred_at = timestamp or utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO trip_auto_detection(
+                    detection_id,trip_id,vehicle_id,detection_type,trigger_reason,
+                    geofence_id,latitude,longitude,timestamp,source,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    detection_id,
+                    None,
+                    vehicle_id,
+                    detection_type,
+                    trigger_reason,
+                    geofence_id,
+                    latitude,
+                    longitude,
+                    occurred_at,
+                    "system_auto",
+                    occurred_at,
+                ),
+            )
+        self.append_event(
+            f"trip.auto_{detection_type}",
+            payload={
+                "detection_id": detection_id,
+                "vehicle_id": vehicle_id,
+                "detection_type": detection_type,
+                "trigger_reason": trigger_reason,
+                "geofence_id": geofence_id,
+                "latitude": latitude,
+                "longitude": longitude,
+                "timestamp": occurred_at,
+            },
+            occurred_at=occurred_at,
+            source="system_auto",
+            vehicle_id=vehicle_id,
+            actor_type="system",
+            actor_id="system",
+        )
+        return {
+            "detection_id": detection_id,
+            "vehicle_id": vehicle_id,
+            "detection_type": detection_type,
+            "trigger_reason": trigger_reason,
+            "timestamp": occurred_at,
+            "confirmed": False,
+        }
+
+    def confirm_auto_trip(
+        self,
+        *,
+        detection_id: str,
+        trip_id: str,
+        confirmed_by: str,
+    ) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM trip_auto_detection WHERE detection_id=?", (detection_id,)
+            ).fetchone()
+        if not row:
+            raise KeyError("detection not found")
+        if row["confirmed"]:
+            return {"detection_id": detection_id, "already_confirmed": True}
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                "UPDATE trip_auto_detection SET confirmed=1, confirmed_by=?, confirmed_at=? WHERE detection_id=?",
+                (confirmed_by, now, detection_id),
+            )
+        self.append_event(
+            "trip.auto_detect_confirmed",
+            payload={
+                "detection_id": detection_id,
+                "trip_id": trip_id,
+                "confirmed_by": confirmed_by,
+                "confirmed_at": now,
+            },
+            occurred_at=now,
+            source="admin",
+            vehicle_id=row["vehicle_id"],
+            trip_id=trip_id,
+            actor_type="user",
+            actor_id=confirmed_by,
+        )
+        return {
+            "detection_id": detection_id,
+            "trip_id": trip_id,
+            "confirmed": True,
+            "confirmed_by": confirmed_by,
+            "confirmed_at": now,
+        }
+
+    # ---------- APC / CCTV third-party sensor counts ----------
+
+    def record_apc_count(
+        self,
+        *,
+        trip_id: str,
+        vehicle_id: str,
+        stopover_id: str | None = None,
+        stop_sequence: int | None = None,
+        stop_latitude: float | None = None,
+        stop_longitude: float | None = None,
+        boarding_count: int = 0,
+        alighting_count: int = 0,
+        timestamp: str | None = None,
+        source: str = "apc_sensor",
+        sensor_id: str | None = None,
+        camera_id: str | None = None,
+        confidence: float | None = None,
+        evidence_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        self.get_trip(trip_id)
+        require_non_negative(boarding_count, "boarding_count")
+        require_non_negative(alighting_count, "alighting_count")
+        if confidence is not None and not (0 <= confidence <= 1):
+            raise ValueError("confidence must be between 0 and 1")
+        apc_count_id = new_id("apc")
+        occurred_at = timestamp or utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO apc_counts(
+                    apc_count_id,trip_id,vehicle_id,stopover_id,stop_sequence,
+                    stop_latitude,stop_longitude,boarding_count,alighting_count,
+                    timestamp,source,sensor_id,camera_id,confidence,evidence_json,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    apc_count_id,
+                    trip_id,
+                    vehicle_id,
+                    stopover_id,
+                    stop_sequence,
+                    stop_latitude,
+                    stop_longitude,
+                    boarding_count,
+                    alighting_count,
+                    occurred_at,
+                    source,
+                    sensor_id,
+                    camera_id,
+                    confidence,
+                    json.dumps(evidence_ids or []),
+                    occurred_at,
+                ),
+            )
+        self.append_event(
+            "apc.count_recorded",
+            payload={
+                "apc_count_id": apc_count_id,
+                "trip_id": trip_id,
+                "stopover_id": stopover_id,
+                "stop_sequence": stop_sequence,
+                "boarding_count": boarding_count,
+                "alighting_count": alighting_count,
+                "source": source,
+                "sensor_id": sensor_id,
+                "camera_id": camera_id,
+                "confidence": confidence,
+            },
+            occurred_at=occurred_at,
+            source=source,
+            vehicle_id=vehicle_id,
+            trip_id=trip_id,
+            stopover_id=stopover_id,
+            actor_type="device",
+            actor_id=sensor_id or source,
+        )
+        return {
+            "apc_count_id": apc_count_id,
+            "trip_id": trip_id,
+            "boarding_count": boarding_count,
+            "alighting_count": alighting_count,
+            "timestamp": occurred_at,
+            "source": source,
+        }
+
+    def list_apc_counts(self, trip_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM apc_counts WHERE trip_id=? ORDER BY timestamp",
+                (trip_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # ---------- Cash handover: conductor -> admin ----------
+
+    def record_cash_handover(
+        self,
+        *,
+        trip_id: str,
+        conductor_id: str,
+        amount_minor: int,
+        currency: str = "USD",
+        collected_by_conductor_minor: int,
+        agreed_by_admin_minor: int | None = None,
+        admin_id: str | None = None,
+        handover_timestamp: str | None = None,
+        receipt_reference: str | None = None,
+        evidence_ids: list[str] | None = None,
+        shortage_minor: int | None = None,
+        overage_minor: int | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        trip = self.get_trip(trip_id)
+        require_minor_unit(amount_minor, "amount_minor")
+        require_minor_unit(collected_by_conductor_minor, "collected_by_conductor_minor")
+        if agreed_by_admin_minor is not None:
+            require_minor_unit(agreed_by_admin_minor, "agreed_by_admin_minor")
+        if shortage_minor is not None:
+            require_minor_unit(shortage_minor, "shortage_minor")
+        if overage_minor is not None:
+            require_minor_unit(overage_minor, "overage_minor")
+        handover_id = new_id("handover")
+        occurred_at = handover_timestamp or utc_now()
+        status = "agreed" if agreed_by_admin_minor is not None else "pending_review"
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO cash_handover_records(
+                    handover_id,trip_id,vehicle_id,conductor_id,admin_id,amount_minor,
+                    currency,collected_by_conductor_minor,agreed_by_admin_minor,
+                    handover_timestamp,receipt_reference,evidence_json,shortage_minor,
+                    overage_minor,notes,status,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    handover_id,
+                    trip_id,
+                    trip["vehicle_id"],
+                    conductor_id,
+                    admin_id,
+                    amount_minor,
+                    currency,
+                    collected_by_conductor_minor,
+                    agreed_by_admin_minor,
+                    occurred_at,
+                    receipt_reference,
+                    json.dumps(evidence_ids or []),
+                    shortage_minor,
+                    overage_minor,
+                    notes,
+                    status,
+                    occurred_at,
+                ),
+            )
+        self.append_event(
+            "conductor.cash_handover",
+            payload={
+                "handover_id": handover_id,
+                "trip_id": trip_id,
+                "conductor_id": conductor_id,
+                "admin_id": admin_id,
+                "amount_minor": amount_minor,
+                "collected_by_conductor_minor": collected_by_conductor_minor,
+                "agreed_by_admin_minor": agreed_by_admin_minor,
+                "status": status,
+                "shortage_minor": shortage_minor,
+                "overage_minor": overage_minor,
+            },
+            occurred_at=occurred_at,
+            source="conductor",
+            vehicle_id=trip["vehicle_id"],
+            trip_id=trip_id,
+            actor_type="user",
+            actor_id=conductor_id,
+        )
+        return {
+            "handover_id": handover_id,
+            "trip_id": trip_id,
+            "vehicle_id": trip["vehicle_id"],
+            "conductor_id": conductor_id,
+            "admin_id": admin_id,
+            "amount_minor": amount_minor,
+            "currency": currency,
+            "collected_by_conductor_minor": collected_by_conductor_minor,
+            "agreed_by_admin_minor": agreed_by_admin_minor,
+            "status": status,
+            "shortage_minor": shortage_minor,
+            "overage_minor": overage_minor,
+            "handover_timestamp": occurred_at,
+        }
+
+    def list_cash_handovers(self, trip_id: str | None = None, conductor_id: str | None = None) -> list[dict[str, Any]]:
+        query = "SELECT * FROM cash_handover_records WHERE 1=1"
+        params: list[Any] = []
+        if trip_id:
+            query += " AND trip_id=?"
+            params.append(trip_id)
+        if conductor_id:
+            query += " AND conductor_id=?"
+            params.append(conductor_id)
+        query += " ORDER BY handover_timestamp DESC"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    # ---------- Admin: close trip (admin/auditor only) ----------
+
+    def close_trip(
+        self,
+        *,
+        trip_id: str,
+        admin_id: str,
+        closing_reason: str,
+        final_revenue_minor: int | None = None,
+        final_occupancy_end: int | None = None,
+        evidence_ids: list[str] | None = None,
+        approval_notes: str | None = None,
+    ) -> dict[str, Any]:
+        trip = self.get_trip(trip_id)
+        if trip["status"] == "completed":
+            raise ValueError("trip already completed")
+        if final_revenue_minor is not None:
+            require_minor_unit(final_revenue_minor, "final_revenue_minor")
+        if final_occupancy_end is not None:
+            require_non_negative(final_occupancy_end, "final_occupancy_end")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                "UPDATE trips SET ended_at=?,status='completed',occupancy_end=?,updated_at=? WHERE trip_id=?",
+                (now, final_occupancy_end, now, trip_id),
+            )
+            conn.execute("UPDATE vehicles SET status='available',updated_at=? WHERE vehicle_id=?", (now, trip["vehicle_id"]))
+        self.append_event(
+            "trip.admin_closed",
+            payload={
+                "trip_id": trip_id,
+                "admin_id": admin_id,
+                "closing_reason": closing_reason,
+                "final_revenue_minor": final_revenue_minor,
+                "final_occupancy_end": final_occupancy_end,
+                "approval_notes": approval_notes,
+            },
+            occurred_at=now,
+            source="admin",
+            vehicle_id=trip["vehicle_id"],
+            trip_id=trip_id,
+            actor_type="user",
+            actor_id=admin_id,
+        )
+        return {
+            "trip_id": trip_id,
+            "status": "completed",
+            "closed_by": admin_id,
+            "closed_at": now,
+            "closing_reason": closing_reason,
+            "final_revenue_minor": final_revenue_minor,
+            "final_occupancy_end": final_occupancy_end,
+        }
+
+    # ---------- Admin: daily submission to accounting ----------
+
+    def submit_daily(
+        self,
+        *,
+        admin_id: str,
+        submission_date: str,
+        total_cash_minor: int,
+        total_trips: int,
+        total_variance_minor: int | None = None,
+        evidence_ids: list[str] | None = None,
+        accounting_period: str | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        require_minor_unit(total_cash_minor, "total_cash_minor")
+        require_non_negative(total_trips, "total_trips")
+        if total_variance_minor is not None:
+            require_minor_unit(total_variance_minor, "total_variance_minor")
+        submission_id = new_id("daily_submission")
+        now = utc_now()
+        period = accounting_period or submission_date[:7]
+        self.append_event(
+            "admin.daily_submission",
+            payload={
+                "submission_id": submission_id,
+                "admin_id": admin_id,
+                "submission_date": submission_date,
+                "total_cash_minor": total_cash_minor,
+                "total_trips": total_trips,
+                "total_variance_minor": total_variance_minor,
+                "accounting_period": period,
+                "notes": notes,
+            },
+            occurred_at=now,
+            source="admin",
+            actor_type="user",
+            actor_id=admin_id,
+        )
+        return {
+            "submission_id": submission_id,
+            "admin_id": admin_id,
+            "submission_date": submission_date,
+            "total_cash_minor": total_cash_minor,
+            "total_trips": total_trips,
+            "total_variance_minor": total_variance_minor,
+            "accounting_period": period,
+            "status": "submitted",
+            "submitted_at": now,
+        }
+
+    # ---------- Offline event queue ----------
+
+    def queue_offline_event(
+        self,
+        *,
+        event_type: str,
+        payload: dict[str, Any],
+        occurred_at: str | None = None,
+        source: str = "offline_queue",
+        vehicle_id: str | None = None,
+        trip_id: str | None = None,
+        device_id: str | None = None,
+    ) -> dict[str, Any]:
+        queue_id = new_id("queue")
+        received_at = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO offline_event_queue(
+                    queue_id,event_type,payload_json,occurred_at,received_at,
+                    source,vehicle_id,trip_id,device_id,retry_count,last_error,
+                    synced,synced_at,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    queue_id,
+                    event_type,
+                    json.dumps(payload, sort_keys=True, default=str),
+                    occurred_at,
+                    received_at,
+                    source,
+                    vehicle_id,
+                    trip_id,
+                    device_id,
+                    0,
+                    None,
+                    0,
+                    None,
+                    received_at,
+                ),
+            )
+        self.append_event(
+            "offline.event_queued",
+            payload={
+                "queue_id": queue_id,
+                "event_type": event_type,
+                "vehicle_id": vehicle_id,
+                "trip_id": trip_id,
+            },
+            occurred_at=received_at,
+            source=source,
+            vehicle_id=vehicle_id,
+            trip_id=trip_id,
+            actor_type="device",
+            actor_id=device_id or source,
+        )
+        return {
+            "queue_id": queue_id,
+            "event_type": event_type,
+            "synced": False,
+            "queued_at": received_at,
+        }
+
+    def get_unsynced_offline_events(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM offline_event_queue WHERE synced=0 ORDER BY created_at LIMIT ?",
+                (min(max(limit, 1), 1000),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_offline_event_synced(self, queue_id: str, synced_at: str | None = None) -> bool:
+        synced_at = synced_at or utc_now()
+        with self._lock, self.connect() as conn:
+            cursor = conn.execute(
+                "UPDATE offline_event_queue SET synced=1, synced_at=? WHERE queue_id=? AND synced=0",
+                (synced_at, queue_id),
+            )
+            return cursor.rowcount == 1
+
+    def add_stopover(
+        self,
+        trip_id: str,
+        *,
+        start_time: str,
+        end_time: str | None = None,
+        duration_seconds: int | None = None,
+        latitude: float | None = None,
+        longitude: float | None = None,
+        accuracy_meters: float | None = None,
+        location_name: str | None = None,
+        stopover_type: str = "unknown",
+        boarding: int | None = None,
+        alighting: int | None = None,
+        occupancy_before: int | None = None,
+        occupancy_after: int | None = None,
+        paying: int | None = None,
+        free: int | None = None,
+        rejected: int | None = None,
+        revenue_minor: int | None = None,
+        payment_type: str = "unknown",
+        fare_type: str = "unknown",
+        currency: str = CURRENCY,
+        conditional_reason: str | None = None,
+        note: str | None = None,
+        evidence_ids: list[str] | None = None,
+        source: str = "conductor",
+        conductor_confirmed: bool = True,
+        stopover_id: str | None = None,
+        actor: str = "conductor-test",
+    ) -> dict[str, Any]:
+        trip = self.get_trip(trip_id)
+        if stopover_type not in STOPOVER_TYPES:
+            raise ValueError("invalid stopover_type")
+        for name, value in {
+            "boarding": boarding,
+            "alighting": alighting,
+            "occupancy_before": occupancy_before,
+            "occupancy_after": occupancy_after,
+            "paying": paying,
+            "free": free,
+            "rejected": rejected,
+        }.items():
+            if value is not None:
+                require_non_negative(value, name)
+        if revenue_minor is not None:
+            require_minor_unit(revenue_minor, "revenue_minor")
+        if latitude is not None and not (-90 <= latitude <= 90):
+            raise ValueError("invalid latitude")
+        if longitude is not None and not (-180 <= longitude <= 180):
+            raise ValueError("invalid longitude")
+
+        start_dt = parse_timestamp(start_time)
+        if duration_seconds is None:
+            if end_time:
+                duration_seconds = max(0, int((parse_timestamp(end_time) - start_dt).total_seconds()))
+            else:
+                duration_seconds = None
+        if duration_seconds is not None:
+            require_non_negative(duration_seconds, "duration_seconds")
+        if end_time is None and duration_seconds is not None:
+            end_time = (start_dt + timedelta(seconds=duration_seconds)).isoformat()
+        counts_recorded = any(v is not None for v in [boarding, alighting, occupancy_before, occupancy_after, paying, free, rejected])
+        revenue_recorded = revenue_minor is not None
+        stopover_id = stopover_id or new_id("stopover")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            sequence_row = conn.execute("SELECT COALESCE(MAX(stopover_sequence),0)+1 AS next FROM stopovers WHERE trip_id=?", (trip_id,)).fetchone()
+            sequence = int(sequence_row["next"])
+            conn.execute(
+                """
+                INSERT INTO stopovers(
+                    stopover_id,trip_id,vehicle_id,stopover_sequence,start_time,end_time,duration_seconds,
+                    latitude,longitude,accuracy_meters,location_name,location_name_source,stopover_type,
+                    type_confidence,detection_status,boarding,alighting,occupancy_before,occupancy_after,
+                    paying,free,rejected,revenue_minor,revenue_recorded,counts_recorded,payment_type,fare_type,
+                    currency,conditional_reason,note,source,evidence_json,conductor_confirmed,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    stopover_id,
+                    trip_id,
+                    trip["vehicle_id"],
+                    sequence,
+                    start_dt.isoformat(),
+                    end_time,
+                    duration_seconds,
+                    latitude,
+                    longitude,
+                    accuracy_meters,
+                    location_name,
+                    "conductor" if location_name else "unknown",
+                    stopover_type,
+                    1.0 if stopover_type != "unknown" else 0.0,
+                    "conductor_confirmed" if conductor_confirmed else "candidate",
+                    boarding,
+                    alighting,
+                    occupancy_before,
+                    occupancy_after,
+                    paying,
+                    free,
+                    rejected,
+                    revenue_minor,
+                    int(revenue_recorded),
+                    int(counts_recorded),
+                    payment_type,
+                    fare_type,
+                    currency,
+                    conditional_reason,
+                    note,
+                    source,
+                    json.dumps(evidence_ids or []),
+                    int(conductor_confirmed),
+                    now,
+                    now,
+                ),
+            )
+        self.append_event(
+            "conductor.stopover_reported" if source == "conductor" else "stopover.confirmed",
+            payload={"stopover": self.get_stopover(stopover_id)},
+            occurred_at=start_dt.isoformat(),
+            source=source,
+            vehicle_id=trip["vehicle_id"],
+            trip_id=trip_id,
+            stopover_id=stopover_id,
+            actor_type="user" if source == "conductor" else "system",
+            actor_id=actor,
+        )
+        return self.get_stopover(stopover_id)
+
+    def get_stopover(self, stopover_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM stopovers WHERE stopover_id=?", (stopover_id,)).fetchone()
+        if not row:
+            raise KeyError("stopover not found")
+        return _stopover_dict(row)
+
+    def list_stopovers(self, trip_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM stopovers WHERE trip_id=? ORDER BY start_time,stopover_sequence", (trip_id,)).fetchall()
+        return [_stopover_dict(row) for row in rows]
+
+    def list_pending_stopover_types(self, trip_id: str) -> list[dict[str, Any]]:
+        """Return stopovers that need conductor type confirmation (GPS-detected candidates)."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM stopovers
+                WHERE trip_id=? AND stopover_type='unknown' AND detection_status='candidate'
+                ORDER BY start_time
+                """,
+                (trip_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def correct_stopover(
+        self,
+        stopover_id: str,
+        *,
+        field_name: str,
+        corrected_value: Any,
+        reason: str,
+        evidence_ids: list[str] | None = None,
+        actor: str = "conductor-test",
+        approved_by: str | None = None,
+    ) -> dict[str, Any]:
+        current = self.get_stopover(stopover_id)
+        allowed = {
+            "start_time",
+            "end_time",
+            "duration_seconds",
+            "latitude",
+            "longitude",
+            "location_name",
+            "stopover_type",
+            "boarding",
+            "alighting",
+            "occupancy_before",
+            "occupancy_after",
+            "paying",
+            "free",
+            "rejected",
+            "revenue_minor",
+            "payment_type",
+            "fare_type",
+            "note",
+            "conditional_reason",
+        }
+        if field_name not in allowed:
+            raise ValueError("field_name not correctable")
+        if field_name == "stopover_type" and corrected_value not in STOPOVER_TYPES:
+            raise ValueError("invalid stopover_type")
+        if field_name in {"boarding", "alighting", "occupancy_before", "occupancy_after", "paying", "free", "rejected", "duration_seconds"}:
+            require_non_negative(corrected_value, field_name)
+        if field_name == "revenue_minor":
+            require_minor_unit(corrected_value, field_name)
+        original_value = current.get(field_name)
+        correction_id = new_id("correction")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO stopover_corrections(
+                    correction_id,stopover_id,field_name,original_value_json,corrected_value_json,
+                    reason,evidence_json,actor_id,approved_by,created_at,correction_of
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    correction_id,
+                    stopover_id,
+                    field_name,
+                    json.dumps(original_value, default=str),
+                    json.dumps(corrected_value, default=str),
+                    reason,
+                    json.dumps(evidence_ids or []),
+                    actor,
+                    approved_by,
+                    now,
+                    original_value if isinstance(original_value, str) else None,
+                ),
+            )
+            conn.execute(f"UPDATE stopovers SET {field_name}=?,correction_count=correction_count+1,updated_at=? WHERE stopover_id=?", (corrected_value, now, stopover_id))
+            if field_name == "revenue_minor":
+                conn.execute("UPDATE stopovers SET revenue_recorded=1 WHERE stopover_id=?", (stopover_id,))
+            if field_name in {"boarding", "alighting", "occupancy_before", "occupancy_after", "paying", "free", "rejected"}:
+                conn.execute("UPDATE stopovers SET counts_recorded=1 WHERE stopover_id=?", (stopover_id,))
+        self.append_event(
+            "stopover.corrected",
+            payload={"correction_id": correction_id, "field_name": field_name, "original_value": original_value, "corrected_value": corrected_value, "reason": reason, "evidence_ids": evidence_ids or []},
+            source="conductor" if not approved_by else "auditor",
+            vehicle_id=current["vehicle_id"],
+            trip_id=current["trip_id"],
+            stopover_id=stopover_id,
+            actor_type="user",
+            actor_id=actor,
+            causation_id=correction_id,
+        )
+        return self.get_stopover(stopover_id)
+
+    def informal_stops(self, *, radius_meters: float = 50.0) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM stopovers WHERE latitude IS NOT NULL AND longitude IS NOT NULL").fetchall()
+        return cluster_informal_stops([_stopover_dict(row) for row in rows], radius_meters=radius_meters)
+
+    def trip_reconciliation(self, trip_id: str) -> dict[str, Any]:
+        trip = self.get_trip(trip_id)
+        vehicle = self.get_vehicle(trip["vehicle_id"])
+        stopovers = self.list_stopovers(trip_id)
+        aggregate = aggregate_trip(stopovers, capacity=vehicle["capacity"])
+        with self.connect() as conn:
+            corrections = conn.execute(
+                """
+                SELECT sc.* FROM stopover_corrections sc
+                JOIN stopovers s ON s.stopover_id=sc.stopover_id
+                WHERE s.trip_id=? ORDER BY sc.created_at
+                """,
+                (trip_id,),
+            ).fetchall()
+            remittances = conn.execute("SELECT * FROM conductor_remittances WHERE trip_id=?", (trip_id,)).fetchall()
+        conductor_revenue = aggregate["totals"]["revenue_minor_total"]
+        remitted = sum(int(r["amount_minor"]) for r in remittances if r["payment_type"] == "cash") if remittances else None
+        revenue_variance = None
+        if conductor_revenue is not None and remitted is not None:
+            revenue_variance = conductor_revenue - remitted
+            aggregate["mismatch_flags"].append("remittance_variance" if revenue_variance else "remittance_match")
+        return {
+            "trip_id": trip_id,
+            "vehicle_id": trip["vehicle_id"],
+            "conductor_id": trip["conductor_id"],
+            "capacity": vehicle["capacity"],
+            **aggregate,
+            "corrections": [dict(c) for c in corrections],
+            "correction_count": len(corrections),
+            "conductor_reported_revenue_minor": conductor_revenue,
+            "remitted_cash_minor": remitted,
+            "revenue_variance_minor": revenue_variance,
+            "revenue_status": "unknown" if conductor_revenue is None else "conductor_reported_not_independently_verified",
+            "human_review_required": bool(aggregate["issues"] or aggregate["source_disagreement"] or aggregate["unknowns"] or revenue_variance),
+        }
+
+    # ---------- unified trip report (Phase 0) ----------
+    def unified_trip_report(self, trip_id: str) -> dict[str, Any]:
+        trip = self.get_trip(trip_id)
+        vehicle = self.get_vehicle(trip["vehicle_id"])
+        stopovers = self.list_stopovers(trip_id)
+        checkpoints = self.list_occupancy_checkpoints(trip_id)
+        reconciliation = self.trip_reconciliation(trip_id)
+        efficiency = self.trip_efficiency(trip_id)
+        cost = self.trip_cost(trip_id)
+        with self.connect() as conn:
+            collections = conn.execute(
+                "SELECT * FROM conductor_collected_cash WHERE trip_id=? ORDER BY collected_at",
+                (trip_id,),
+            ).fetchall()
+            receipts = conn.execute(
+                "SELECT * FROM printable_receipt_qrs WHERE trip_id=? ORDER BY issued_at",
+                (trip_id,),
+            ).fetchall()
+            events = conn.execute(
+                "SELECT * FROM events WHERE trip_id=? ORDER BY occurred_at",
+                (trip_id,),
+            ).fetchall()
+        collected_cash_total = sum(int(c["amount_minor"]) for c in collections if c["amount_minor"] is not None)
+        paying_total = sum(int(c["paying"] or 0) for c in collections)
+        free_total = sum(int(c["free"] or 0) for c in collections)
+        rejected_total = sum(int(c["rejected"] or 0) for c in collections)
+        checkpoint_total = sum(int(c["total_onboard"]) for c in checkpoints)
+        last_checkpoint = checkpoints[-1] if checkpoints else None
+        revenue_total = reconciliation.get("totals", {}).get("revenue_minor_total")
+        remitted = reconciliation.get("remitted_cash_minor")
+        revenue_variance = reconciliation.get("revenue_variance_minor")
+        cash_variance = None
+        if collected_cash_total is not None and remitted is not None:
+            cash_variance = collected_cash_total - remitted
+        issues = list(reconciliation.get("issues", []))
+        unknowns = list(reconciliation.get("unknowns", []))
+        source_disagreement = list(reconciliation.get("source_disagreement", []))
+        mismatch_flags = list(reconciliation.get("mismatch_flags", []))
+        if cash_variance is not None and cash_variance != 0:
+            mismatch_flags.append("cash_collected_vs_remitted_variance")
+        if last_checkpoint and last_checkpoint.get("source_disagreement"):
+            source_disagreement.extend(last_checkpoint["source_disagreement"])
+        if last_checkpoint and last_checkpoint.get("unknowns"):
+            unknowns.extend(last_checkpoint["unknowns"])
+        human_review_required = bool(
+            issues or source_disagreement or unknowns or mismatch_flags
+            or revenue_variance or cash_variance or reconciliation.get("human_review_required")
+        )
+        return {
+            "trip_id": trip_id,
+            "vehicle_id": trip["vehicle_id"],
+            "bus_number": vehicle["bus_number"],
+            "conductor_id": trip["conductor_id"],
+            "route_name": trip["route_name"],
+            "province": trip["province"],
+            "trip_started_at": trip["started_at"],
+            "trip_ended_at": trip.get("ended_at"),
+            "trip_status": trip["status"],
+            "capacity": vehicle["capacity"],
+            "currency": trip.get("currency", "USD"),
+            "mode": "ScheduledPlusWalkOn",
+            "checkpoints": checkpoints,
+            "last_checkpoint": last_checkpoint,
+            "checkpoint_count": len(checkpoints),
+            "last_checkpoint_total_onboard": last_checkpoint["total_onboard"] if last_checkpoint else None,
+            "checkpoint_projected_onboard": last_checkpoint.get("payload", {}).get("projected_onboard") if last_checkpoint else None,
+            "stopovers": stopovers,
+            "stopover_count": len(stopovers),
+            "boarding_total": reconciliation.get("totals", {}).get("boarding_total"),
+            "alighting_total": reconciliation.get("totals", {}).get("alighting_total"),
+            "paying_total": paying_total,
+            "free_total": free_total,
+            "rejected_total": rejected_total,
+            "conductor_collected_cash_total_minor": collected_cash_total,
+            "revenue_minor_total": revenue_total,
+            "revenue_status": reconciliation.get("revenue_status"),
+            "remitted_cash_minor": remitted,
+            "revenue_variance_minor": revenue_variance,
+            "cash_collected_vs_remitted_variance_minor": cash_variance,
+            "receipts": [
+                {
+                    "receipt_qr_id": r["receipt_qr_id"],
+                    "receipt_id": r["receipt_id"],
+                    "version": r["version"],
+                    "revenue_minor": r["revenue_minor"],
+                    "currency": r["currency"],
+                    "payment_type": r["payment_type"],
+                    "status": r["status"],
+                    "issued_at": r["issued_at"],
+                    "expires_at": r["expires_at"],
+                }
+                for r in receipts
+            ],
+            "receipt_count": len(receipts),
+            "collections": [
+                {
+                    "collection_id": c["collection_id"],
+                    "amount_minor": c["amount_minor"],
+                    "currency": c["currency"],
+                    "payment_type": c["payment_type"],
+                    "fare_source": c["fare_source"],
+                    "suggested_fare_minor": c["suggested_fare_minor"],
+                    "agreed_fare_minor": c["agreed_fare_minor"],
+                    "paying": c["paying"],
+                    "free": c["free"],
+                    "rejected": c["rejected"],
+                    "payment_status": c["payment_status"],
+                    "collected_at": c["collected_at"],
+                }
+                for c in collections
+            ],
+            "collection_count": len(collections),
+            "reconciliation": reconciliation,
+            "efficiency": efficiency,
+            "trip_cost": cost,
+            "issues": sorted(set(issues)),
+            "mismatch_flags": sorted(set(mismatch_flags)),
+            "source_disagreement": sorted(set(source_disagreement)),
+            "unknowns": sorted(set(unknowns)),
+            "human_review_required": human_review_required,
+            "value_type": "conductor_reported_measured_inferred_unknown",
+            "evidence_bound": True,
+            "ai_cannot_verify_or_approve": True,
+            "generated_at": utc_now(),
+        }
+
+    def remittance(
+        self,
+        *,
+        conductor_id: str,
+        amount_minor: int,
+        trip_id: str | None = None,
+        shift_id: str | None = None,
+        payment_type: str = "cash",
+        remitted_at: str | None = None,
+        remitted_to: str | None = None,
+        receipt_reference: str | None = None,
+        verified: bool = False,
+        verified_by: str | None = None,
+        actor: str = "conductor-test",
+        currency: str = CURRENCY,
+    ) -> dict[str, Any]:
+        require_minor_unit(amount_minor, "amount_minor")
+        remittance_id = new_id("remittance")
+        remitted_at = remitted_at or utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO conductor_remittances(
+                    remittance_id,trip_id,conductor_id,shift_id,amount_minor,currency,payment_type,
+                    remitted_at,remitted_to,receipt_reference,verified,verified_by,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (remittance_id, trip_id, conductor_id, shift_id, amount_minor, currency, payment_type, remitted_at, remitted_to, receipt_reference, int(verified), verified_by, utc_now()),
+            )
+        self.audit("conductor.remittance_recorded", actor=actor, payload={"remittance_id": remittance_id, "amount_minor": amount_minor, "verified": verified, "payment_type": payment_type}, trip_id=trip_id)
+        return {"remittance_id": remittance_id, "trip_id": trip_id, "conductor_id": conductor_id, "amount_minor": amount_minor, "currency": currency, "payment_type": payment_type, "remitted_at": remitted_at, "verified": verified}
+
+    def record_fuel(
+        self,
+        *,
+        vehicle_id: str,
+        quantity: float | None = None,
+        total_minor: int | None = None,
+        price_per_unit_minor: int | None = None,
+        timestamp: str | None = None,
+        trip_id: str | None = None,
+        odometer: float | None = None,
+        vendor: str | None = None,
+        receipt_reference: str | None = None,
+        source_document: str | None = None,
+        payment_status: str = "unpaid",
+        verified: bool = False,
+        verified_by: str | None = None,
+        actor: str = "mechanic-test",
+        correction_of: str | None = None,
+        currency: str = CURRENCY,
+    ) -> dict[str, Any]:
+        self.get_vehicle(vehicle_id)
+        if quantity is not None and quantity < 0:
+            raise ValueError("quantity cannot be negative")
+        if total_minor is not None:
+            require_minor_unit(total_minor, "total_minor")
+        if price_per_unit_minor is not None:
+            require_minor_unit(price_per_unit_minor, "price_per_unit_minor")
+        fuel_record_id = new_id("fuel")
+        timestamp = timestamp or utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO fuel_records(
+                    fuel_record_id,vehicle_id,trip_id,timestamp,quantity,price_per_unit_minor,total_minor,
+                    currency,odometer,vendor,receipt_reference,source_document,payment_status,verified,
+                    verified_by,correction_of,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (fuel_record_id, vehicle_id, trip_id, timestamp, quantity, price_per_unit_minor, total_minor, currency, odometer, vendor, receipt_reference, source_document, payment_status, int(verified), verified_by, correction_of, utc_now()),
+            )
+        self.audit("fuel.purchased", actor=actor, payload={"fuel_record_id": fuel_record_id, "quantity": quantity, "total_minor": total_minor, "verified": verified}, vehicle_id=vehicle_id, trip_id=trip_id)
+        return {"fuel_record_id": fuel_record_id, "vehicle_id": vehicle_id, "trip_id": trip_id, "quantity": quantity, "total_minor": total_minor, "currency": currency, "verified": verified, "receipt_reference": receipt_reference, "source_document": source_document}
+
+    # ---------- efficiency + cost ----------
+    def trip_efficiency(self, trip_id: str) -> dict[str, Any]:
+        trip = self.get_trip(trip_id)
+        stopovers = self.list_stopovers(trip_id)
+        reconciliation = self.trip_reconciliation(trip_id)
+        locations = self.trip_location_history(trip_id, limit=5000)
+        idle_seconds = sum(int(s.get("duration_seconds") or 0) for s in stopovers)
+        ended_at = trip.get("ended_at")
+        duration_seconds = None
+        if ended_at:
+            duration_seconds = max(0, int((parse_timestamp(ended_at) - parse_timestamp(trip["started_at"])).total_seconds()))
+        distance_km = None
+        distance_source = "unknown"
+        if trip.get("odometer_start") is not None and trip.get("odometer_end") is not None:
+            distance_km = max(0.0, float(trip["odometer_end"]) - float(trip["odometer_start"]))
+            distance_source = "odometer"
+        elif locations:
+            # GPS-derived prototype distance; no road map matching in sandbox.
+            from .domain import haversine_m
+
+            total_m = 0.0
+            previous = None
+            for location in locations:
+                current = (float(location["latitude"]), float(location["longitude"]))
+                if previous is not None:
+                    total_m += haversine_m(previous[0], previous[1], current[0], current[1])
+                previous = current
+            distance_km = total_m / 1000
+            distance_source = "gps"
+        return {
+            "trip_id": trip_id,
+            "vehicle_id": trip["vehicle_id"],
+            "conductor_id": trip["conductor_id"],
+            "route": trip.get("route_name"),
+            "distance_km": distance_km,
+            "distance_source": distance_source,
+            "duration_seconds": duration_seconds,
+            "duration_hours": duration_seconds / 3600 if duration_seconds is not None else None,
+            "idle_stopover_seconds_included": idle_seconds,
+            "idle_minutes": idle_seconds / 60,
+            "moving_minutes": max(0.0, (duration_seconds - idle_seconds) / 60) if duration_seconds is not None else None,
+            "stopover_count": len(stopovers),
+            "stopover_minutes": idle_seconds / 60,
+            "stopover_count_confirmed": sum(1 for s in stopovers if s.get("conductor_confirmed")),
+            "boarding_total": reconciliation["totals"].get("boarding_total"),
+            "alighting_total": reconciliation["totals"].get("alighting_total"),
+            "occupancy_start": trip.get("occupancy_start"),
+            "occupancy_end": trip.get("occupancy_end"),
+            "capacity": self.get_vehicle(trip["vehicle_id"])["capacity"],
+            "revenue_minor": reconciliation.get("conductor_reported_revenue_minor"),
+            "paying_count": reconciliation["totals"].get("paying_total"),
+            "free_count": reconciliation["totals"].get("free_total"),
+            "conditional": True,
+            "unknowns": reconciliation.get("unknowns", []),
+            "mismatch_flags": reconciliation.get("mismatch_flags", []),
+            "value_type": "measured_reported_inferred_conditional_unknown_separated",
+        }
+
+    def trip_cost(self, trip_id: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+        efficiency = self.trip_efficiency(trip_id)
+        trip = self.get_trip(trip_id)
+        reconciliation = self.trip_reconciliation(trip_id)
+        with self.connect() as conn:
+            verified_maintenance = conn.execute(
+                "SELECT COALESCE(SUM(total_cost_minor),0) AS total FROM service_events WHERE vehicle_id=? AND performed_at>=? AND verified=1",
+                (trip["vehicle_id"], trip["started_at"]),
+            ).fetchone()
+            verified_fuel = conn.execute(
+                "SELECT COALESCE(SUM(total_minor),0) AS total FROM fuel_records WHERE vehicle_id=? AND timestamp>=? AND verified=1",
+                (trip["vehicle_id"], trip["started_at"]),
+            ).fetchone()
+        data: dict[str, Any] = {
+            "trip_id": trip_id,
+            "currency": CURRENCY,
+            "distance_km": efficiency.get("distance_km"),
+            "duration_hours": efficiency.get("duration_hours"),
+            "revenue_minor": efficiency.get("revenue_minor"),
+            "revenue_status": reconciliation.get("revenue_status"),
+            "paying_count": efficiency.get("paying_count"),
+            "boarded_count": efficiency.get("boarding_total"),
+            "idle_minutes": efficiency.get("idle_minutes"),
+            "stopover_minutes": efficiency.get("stopover_minutes"),
+            "actual_fuel_cost_minor": verified_fuel["total"] or None,
+            "actual_maintenance_cost_minor": verified_maintenance["total"] or None,
+            "mismatch_flags": efficiency.get("mismatch_flags", []),
+            "evidence_ids": [e["event_id"] for e in self.events(trip_id=trip_id, limit=100)],
+        }
+        data.update(overrides or {})
+        result = calculate_trip_cost(data)
+        result["unknowns"] = sorted(set(result["unknowns"] + reconciliation.get("unknowns", []) + efficiency.get("unknowns", [])))
+        result.update({"trip_id": trip_id, "efficiency": efficiency, "reconciliation": reconciliation})
+        return result
+
+    def fleet_efficiency(self, *, period_days: int = 30) -> dict[str, Any]:
+        trips = self.list_trips(status="completed")
+        per_trip = [self.trip_efficiency(t["trip_id"]) for t in trips]
+        verified_fuel = self._scalar("SELECT COALESCE(SUM(total_minor),0) FROM fuel_records WHERE verified=1")
+        verified_maintenance = self._scalar("SELECT COALESCE(SUM(total_cost_minor),0) FROM service_events WHERE verified=1")
+        verified_invoices = self._scalar("SELECT COALESCE(SUM(total_minor),0) FROM invoices WHERE verified=1")
+        return {
+            "period_days": period_days,
+            "trip_count": len(per_trip),
+            "trips": per_trip,
+            "totals": {
+                "distance_km": _sum_floats(t.get("distance_km") for t in per_trip),
+                "idle_minutes": _sum_floats(t.get("idle_minutes") for t in per_trip),
+                "stopover_count": sum(int(t.get("stopover_count") or 0) for t in per_trip),
+                "boarding_total": _sum_ints(t.get("boarding_total") for t in per_trip),
+                "alighting_total": _sum_ints(t.get("alighting_total") for t in per_trip),
+                "revenue_minor": _sum_ints(t.get("revenue_minor") for t in per_trip),
+            },
+            "verified_fuel_expense_minor": verified_fuel,
+            "verified_maintenance_expense_minor": verified_maintenance,
+            "verified_invoice_total_minor": verified_invoices,
+            "conditional": True,
+            "unknowns": ["unverified_source_records", "allocation", "fuel", "tire", "brake", "mechanical", "condition", "savings_baseline"],
+            "mismatch_flags": sorted({m for t in per_trip for m in t.get("mismatch_flags", [])}),
+        }
+
+    # ---------- maintenance + service roster ----------
+    def register_component(
+        self,
+        *,
+        vehicle_id: str,
+        component_type: str,
+        component_id: str | None = None,
+        name: str | None = None,
+        position: str | None = None,
+        serial_number: str | None = None,
+        manufacturer: str | None = None,
+        model: str | None = None,
+        installed_at: str | None = None,
+        installation_odometer: float | None = None,
+        next_due_at: str | None = None,
+        next_due_odometer: float | None = None,
+        next_due_engine_hours: float | None = None,
+        service_interval_km: float | None = None,
+        service_interval_hours: float | None = None,
+        service_interval_days: int | None = None,
+        expected_life_km: float | None = None,
+        expected_life_days: int | None = None,
+        replacement_cost_minor: int | None = None,
+        condition_status: str = "unknown",
+        inspection_required: bool = False,
+        safety_critical: bool = False,
+        priority: str = "routine",
+        policy_source: str = "operator",
+        policy_version: str | None = None,
+        warranty: str | None = None,
+        evidence_ids: list[str] | None = None,
+        actor: str = "mechanic-test",
+    ) -> dict[str, Any]:
+        self.get_vehicle(vehicle_id)
+        if component_type not in COMPONENT_TYPES:
+            raise ValueError("invalid component_type")
+        if replacement_cost_minor is not None:
+            require_minor_unit(replacement_cost_minor, "replacement_cost_minor")
+        component_id = component_id or new_id("component")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO maintenance_components(
+                    component_id,vehicle_id,component_type,name,position,serial_number,manufacturer,model,
+                    installed_at,installation_odometer,next_due_at,next_due_odometer,next_due_engine_hours,
+                    service_interval_km,service_interval_hours,service_interval_days,expected_life_km,
+                    expected_life_days,replacement_cost_minor,condition_status,inspection_required,
+                    safety_critical,priority,policy_source,policy_version,warranty,evidence_json,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    component_id,
+                    vehicle_id,
+                    component_type,
+                    name or component_type,
+                    position,
+                    serial_number,
+                    manufacturer,
+                    model,
+                    installed_at,
+                    installation_odometer,
+                    next_due_at,
+                    next_due_odometer,
+                    next_due_engine_hours,
+                    service_interval_km,
+                    service_interval_hours,
+                    service_interval_days,
+                    expected_life_km,
+                    expected_life_days,
+                    replacement_cost_minor,
+                    condition_status,
+                    int(inspection_required),
+                    int(safety_critical),
+                    priority,
+                    policy_source,
+                    policy_version,
+                    warranty,
+                    json.dumps(evidence_ids or []),
+                    now,
+                    now,
+                ),
+            )
+        self.audit("maintenance.component_registered", actor=actor, payload={"component_id": component_id, "component_type": component_type}, vehicle_id=vehicle_id)
+        return self.get_component(component_id)
+
+    def get_component(self, component_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM maintenance_components WHERE component_id=?", (component_id,)).fetchone()
+        if not row:
+            raise KeyError("component not found")
+        return _json_fields(dict(row), ["evidence_json"])
+
+    def list_components(self, *, vehicle_id: str | None = None, component_type: str | None = None) -> list[dict[str, Any]]:
+        query = "SELECT * FROM maintenance_components WHERE 1=1"
+        params: list[Any] = []
+        if vehicle_id:
+            query += " AND vehicle_id=?"
+            params.append(vehicle_id)
+        if component_type:
+            query += " AND component_type=?"
+            params.append(component_type)
+        query += " ORDER BY vehicle_id,component_type,name"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [_json_fields(dict(row), ["evidence_json"]) for row in rows]
+
+    def record_service(
+        self,
+        *,
+        vehicle_id: str,
+        component_id: str | None = None,
+        service_type: str = "inspect",
+        service_name: str | None = None,
+        performed_at: str | None = None,
+        odometer: float | None = None,
+        engine_hours: float | None = None,
+        mechanic_id: str | None = None,
+        vendor: str | None = None,
+        work_order_id: str | None = None,
+        condition_before: str | None = None,
+        condition_after: str | None = None,
+        measured_value: float | None = None,
+        parts: list[dict[str, Any]] | None = None,
+        parts_cost_minor: int | None = None,
+        labor_cost_minor: int | None = None,
+        total_cost_minor: int | None = None,
+        currency: str = CURRENCY,
+        evidence_ids: list[str] | None = None,
+        verified: bool = False,
+        verified_by: str | None = None,
+        correction_of: str | None = None,
+        correction_reason: str | None = None,
+        next_due_at: str | None = None,
+        next_due_odometer: float | None = None,
+        next_due_engine_hours: float | None = None,
+        condition_status: str | None = None,
+        inspection_required: bool | None = None,
+        actor: str = "mechanic-test",
+    ) -> dict[str, Any]:
+        self.get_vehicle(vehicle_id)
+        for name, value in {"parts_cost_minor": parts_cost_minor, "labor_cost_minor": labor_cost_minor, "total_cost_minor": total_cost_minor}.items():
+            if value is not None:
+                require_minor_unit(value, name)
+        service_event_id = new_id("service")
+        performed_at = performed_at or utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO service_events(
+                    service_event_id,vehicle_id,component_id,service_type,service_name,performed_at,odometer,
+                    engine_hours,mechanic_id,vendor,work_order_id,condition_before,condition_after,measured_value,
+                    parts_json,parts_cost_minor,labor_cost_minor,total_cost_minor,currency,evidence_json,
+                    verified,verified_by,correction_of,correction_reason,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (service_event_id, vehicle_id, component_id, service_type, service_name or service_type, performed_at, odometer, engine_hours, mechanic_id, vendor, work_order_id, condition_before, condition_after, measured_value, json.dumps(parts or []), parts_cost_minor, labor_cost_minor, total_cost_minor, currency, json.dumps(evidence_ids or []), int(verified), verified_by, correction_of, correction_reason, utc_now()),
+            )
+            if component_id:
+                updates = ["last_service_at=?", "last_service_odometer=?", "last_service_engine_hours=?", "updated_at=?"]
+                params: list[Any] = [performed_at, odometer, engine_hours, utc_now()]
+                if next_due_at is not None:
+                    updates.append("next_due_at=?")
+                    params.append(next_due_at)
+                if next_due_odometer is not None:
+                    updates.append("next_due_odometer=?")
+                    params.append(next_due_odometer)
+                if next_due_engine_hours is not None:
+                    updates.append("next_due_engine_hours=?")
+                    params.append(next_due_engine_hours)
+                if condition_status is not None:
+                    updates.append("condition_status=?")
+                    params.append(condition_status)
+                if inspection_required is not None:
+                    updates.append("inspection_required=?")
+                    params.append(int(inspection_required))
+                params.append(component_id)
+                conn.execute(f"UPDATE maintenance_components SET {', '.join(updates)} WHERE component_id=?", params)
+        event_type = "maintenance.service_performed"
+        if service_type == "replace":
+            event_type = "maintenance.part_replaced"
+        elif service_type == "rotate":
+            event_type = "tire.rotated" if self._component_type(component_id) == "tire" else "maintenance.service_performed"
+        elif service_type == "inspect":
+            event_type = "maintenance.inspection_completed"
+        self.audit(event_type, actor=actor, payload={"service_event_id": service_event_id, "component_id": component_id, "service_type": service_type, "verified": verified, "total_cost_minor": total_cost_minor}, vehicle_id=vehicle_id)
+        return {"service_event_id": service_event_id, "vehicle_id": vehicle_id, "component_id": component_id, "service_type": service_type, "performed_at": performed_at, "total_cost_minor": total_cost_minor, "verified": verified, "correction_of": correction_of}
+
+    def _component_type(self, component_id: str | None) -> str | None:
+        if not component_id:
+            return None
+        with self.connect() as conn:
+            row = conn.execute("SELECT component_type FROM maintenance_components WHERE component_id=?", (component_id,)).fetchone()
+        return row["component_type"] if row else None
+
+    def service_roster(self, *, vehicle_id: str | None = None, current_date: str | None = None) -> list[dict[str, Any]]:
+        current_date = current_date or utc_now()
+        components = self.list_components(vehicle_id=vehicle_id)
+        output = []
+        for component in components:
+            with self.connect() as conn:
+                vehicle_odometer = conn.execute(
+                    "SELECT MAX(odometer) AS odometer FROM location_events WHERE vehicle_id=? AND odometer IS NOT NULL",
+                    (component["vehicle_id"],),
+                ).fetchone()
+                reading_odometer = conn.execute(
+                    "SELECT MAX(odometer) AS odometer FROM odometer_readings WHERE vehicle_id=?",
+                    (component["vehicle_id"],),
+                ).fetchone()
+            candidates = [
+                component.get("current_odometer"),
+                vehicle_odometer["odometer"] if vehicle_odometer else None,
+                reading_odometer["odometer"] if reading_odometer else None,
+                component.get("last_service_odometer"),
+                component.get("installation_odometer"),
+            ]
+            known_odometer = [float(value) for value in candidates if value is not None]
+            current_odometer = max(known_odometer) if known_odometer else None
+            current_engine_hours = component.get("current_engine_hours")
+            if current_engine_hours is None:
+                with self.connect() as conn:
+                    hours_reading = conn.execute("SELECT MAX(engine_hours) AS hours FROM odometer_readings WHERE vehicle_id=? AND engine_hours IS NOT NULL", (component["vehicle_id"],)).fetchone()
+                current_engine_hours = hours_reading["hours"] if hours_reading else None
+            result = service_due(component, current_odometer=current_odometer, current_engine_hours=current_engine_hours, current_date=current_date)
+            output.append(result)
+        return output
+
+    def component_history(self, component_id: str) -> list[dict[str, Any]]:
+        component = self.get_component(component_id)
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM service_events WHERE component_id=? ORDER BY performed_at", (component_id,)).fetchall()
+        history = [dict(row) for row in rows]
+        return [{"component": component, "events": history}]
+
+    def create_work_order(
+        self,
+        *,
+        vehicle_id: str,
+        title: str,
+        component_id: str | None = None,
+        service_type: str = "inspect",
+        description: str | None = None,
+        priority: str = "routine",
+        safety_critical: bool = False,
+        created_by: str = "mechanic-test",
+        assigned_to: str | None = None,
+        vendor: str | None = None,
+        estimated_cost_minor: int | None = None,
+        evidence_ids: list[str] | None = None,
+        work_order_id: str | None = None,
+        actor: str = "mechanic-test",
+    ) -> dict[str, Any]:
+        self.get_vehicle(vehicle_id)
+        if estimated_cost_minor is not None:
+            require_minor_unit(estimated_cost_minor, "estimated_cost_minor")
+        work_order_id = work_order_id or new_id("work-order")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO work_orders(
+                    work_order_id,vehicle_id,component_id,title,service_type,description,priority,safety_critical,
+                    status,created_by,assigned_to,vendor,created_at,estimated_cost_minor,currency,evidence_json,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (work_order_id, vehicle_id, component_id, title, service_type, description, priority, int(safety_critical), "proposed", created_by, assigned_to, vendor, now, estimated_cost_minor, CURRENCY, json.dumps(evidence_ids or []), now),
+            )
+        self.audit("maintenance.work_order_created", actor=actor, payload={"work_order_id": work_order_id, "safety_critical": safety_critical}, vehicle_id=vehicle_id)
+        return self.get_work_order(work_order_id)
+
+    def get_work_order(self, work_order_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM work_orders WHERE work_order_id=?", (work_order_id,)).fetchone()
+        if not row:
+            raise KeyError("work order not found")
+        return _json_fields(dict(row), ["evidence_json"])
+
+    def list_work_orders(self, *, vehicle_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+        query = "SELECT * FROM work_orders WHERE 1=1"
+        params: list[Any] = []
+        if vehicle_id:
+            query += " AND vehicle_id=?"
+            params.append(vehicle_id)
+        if status:
+            query += " AND status=?"
+            params.append(status)
+        query += " ORDER BY created_at DESC"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [_json_fields(dict(row), ["evidence_json"]) for row in rows]
+
+    def transition_work_order(
+        self,
+        work_order_id: str,
+        *,
+        action: str,
+        actor: str,
+        approved_by: str | None = None,
+        actual_cost_minor: int | None = None,
+        invoice_id: str | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        current = self.get_work_order(work_order_id)
+        transitions = {
+            "approve": {"proposed", "deferred"},
+            "schedule": {"approved", "proposed"},
+            "start": {"approved", "scheduled"},
+            "complete": {"in_progress", "approved", "scheduled"},
+            "cancel": {"proposed", "approved", "scheduled", "in_progress", "deferred"},
+            "defer": {"proposed", "approved", "scheduled", "overdue"},
+        }
+        if action not in transitions:
+            raise ValueError("invalid action")
+        if current["status"] not in transitions[action]:
+            raise ValueError(f"cannot {action} from {current['status']}")
+        if action == "approve" and current["created_by"] == actor and not approved_by:
+            raise ValueError("separation_of_duties_required")
+        if action == "complete":
+            if current["safety_critical"] and not approved_by:
+                raise ValueError("safety_critical_completion_requires_review")
+            if actual_cost_minor is not None:
+                require_minor_unit(actual_cost_minor, "actual_cost_minor")
+
+        new_status = {"approve": "approved", "schedule": "scheduled", "start": "in_progress", "complete": "completed", "cancel": "cancelled", "defer": "deferred"}[action]
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE work_orders SET status=?,approved_by=COALESCE(?,approved_by),
+                    approved_at=CASE WHEN ?='approve' THEN ? ELSE approved_at END,
+                    completed_at=CASE WHEN ?='complete' THEN ? ELSE completed_at END,
+                    actual_cost_minor=COALESCE(?,actual_cost_minor),invoice_id=COALESCE(?,invoice_id),
+                    notes=COALESCE(?,notes),updated_at=? WHERE work_order_id=?
+                """,
+                (new_status, approved_by or actor if action == "approve" else approved_by, action, now, action, now, actual_cost_minor, invoice_id, notes, now, work_order_id),
+            )
+        event_type = "maintenance.work_order_" + {"approve": "approved", "schedule": "approved", "start": "started", "complete": "completed", "cancel": "cancelled", "defer": "deferred"}.get(action, action)
+        self.audit(event_type, actor=actor, payload={"work_order_id": work_order_id, "approved_by": approved_by, "actual_cost_minor": actual_cost_minor}, vehicle_id=current["vehicle_id"])
+        return self.get_work_order(work_order_id)
+
+    # ---------- invoices + accounting + financial controls ----------
+    def record_invoice(
+        self,
+        *,
+        vendor: str,
+        invoice_number: str,
+        invoice_date: str,
+        amount_minor: int,
+        total_minor: int,
+        tax_minor: int = 0,
+        discount_minor: int = 0,
+        currency: str = CURRENCY,
+        vehicle_id: str | None = None,
+        component_id: str | None = None,
+        work_order_id: str | None = None,
+        receipt_reference: str | None = None,
+        source_document: str | None = None,
+        payment_status: str = "unpaid",
+        created_by: str = "mechanic-test",
+        invoice_id: str | None = None,
+    ) -> dict[str, Any]:
+        require_minor_unit(amount_minor, "amount_minor")
+        require_minor_unit(tax_minor, "tax_minor")
+        require_minor_unit(discount_minor, "discount_minor")
+        require_minor_unit(total_minor, "total_minor")
+        invoice_id = invoice_id or new_id("invoice")
+        with self.connect() as conn:
+            existing = [dict(row) for row in conn.execute("SELECT * FROM invoices").fetchall()]
+        checks = invoice_checks(
+            {
+                "invoice_id": invoice_id,
+                "vendor": vendor,
+                "invoice_number": invoice_number,
+                "invoice_date": invoice_date,
+                "amount_minor": amount_minor,
+                "tax_minor": tax_minor,
+                "discount_minor": discount_minor,
+                "total_minor": total_minor,
+                "receipt_reference": receipt_reference,
+                "source_document": source_document,
+                "payment_status": payment_status,
+            },
+            existing_invoices=existing,
+        )
+        if checks["issues"]:
+            raise ValueError(",".join(checks["issues"]))
+
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO invoices(
+                    invoice_id,vendor,invoice_number,invoice_date,vehicle_id,component_id,work_order_id,
+                    amount_minor,tax_minor,discount_minor,total_minor,currency,receipt_reference,source_document,
+                    payment_status,created_by,created_at,reconciliation_status
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'unreconciled')
+                """,
+                (invoice_id, vendor, invoice_number, invoice_date, vehicle_id, component_id, work_order_id, amount_minor, tax_minor, discount_minor, total_minor, currency, receipt_reference, source_document, payment_status, created_by, utc_now()),
+            )
+        self.audit("maintenance.invoice_recorded", actor=created_by, payload={"invoice_id": invoice_id, "total_minor": total_minor, "unknowns": checks["unknowns"]}, vehicle_id=vehicle_id)
+        return {"invoice_id": invoice_id, "vendor": vendor, "invoice_number": invoice_number, "total_minor": total_minor, "currency": currency, "checks": checks, "verified": False, "reconciliation_status": "unreconciled"}
+
+    def list_invoices(self, *, vehicle_id: str | None = None, verified: bool | None = None) -> list[dict[str, Any]]:
+        query = "SELECT * FROM invoices WHERE 1=1"
+        params: list[Any] = []
+        if vehicle_id:
+            query += " AND vehicle_id=?"
+            params.append(vehicle_id)
+        if verified is not None:
+            query += " AND verified=?"
+            params.append(int(verified))
+        query += " ORDER BY invoice_date DESC"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def verify_invoice(self, invoice_id: str, *, verified_by: str, approved_by: str | None = None, payment_status: str | None = None, reconciliation_status: str | None = None) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM invoices WHERE invoice_id=?", (invoice_id,)).fetchone()
+            if not row:
+                raise KeyError("invoice not found")
+            existing = [dict(r) for r in conn.execute("SELECT * FROM invoices").fetchall() if r["invoice_id"] != invoice_id]
+            checks = invoice_checks(dict(row), existing_invoices=existing)
+            if checks["issues"]:
+                raise ValueError(",".join(checks["issues"]))
+            conn.execute(
+                """
+                UPDATE invoices SET verified=1,verified_by=?,approved_by=COALESCE(?,approved_by),
+                    payment_status=COALESCE(?,payment_status),reconciliation_status=COALESCE(?,reconciliation_status)
+                WHERE invoice_id=?
+                """,
+                (verified_by, approved_by or verified_by, payment_status, reconciliation_status or "reconciliation_pending", invoice_id),
+            )
+        self.audit("maintenance.invoice_verified", actor=verified_by, payload={"invoice_id": invoice_id, "approved_by": approved_by, "checks": checks}, vehicle_id=row["vehicle_id"] if row else None)
+        return {"invoice_id": invoice_id, "verified": True, "checks": checks}
+
+    def post_journal(
+        self,
+        *,
+        source_type: str,
+        source_id: str,
+        event_type: str,
+        lines: list[dict[str, Any]],
+        created_by: str,
+        memo: str | None = None,
+        occurred_at: str | None = None,
+        accounting_period: str | None = None,
+        correlation_id: str | None = None,
+        reversal_of: str | None = None,
+        source_event_id: str | None = None,
+        currency: str = CURRENCY,
+    ) -> dict[str, Any]:
+        checks = check_ledger_balance(lines, currency=currency)
+        if not checks["balanced"]:
+            raise ValueError("unbalanced_or_invalid_journal:" + ",".join(checks["issues"]))
+        period = accounting_period or (occurred_at or utc_now())[:7]
+        with self._lock, self.connect() as conn:
+            period_row = conn.execute("SELECT status FROM accounting_periods WHERE period=?", (period,)).fetchone()
+            if period_row and period_row["status"] != "open":
+                raise ValueError("accounting_period_not_open")
+            conn.execute("INSERT OR IGNORE INTO accounting_periods(period,status) VALUES(?,'open')", (period,))
+            journal_id = new_id("journal")
+            conn.execute("BEGIN")
+            conn.execute(
+                """
+                INSERT INTO journals(
+                    journal_id,source_type,source_id,event_type,occurred_at,posted_at,currency,memo,
+                    created_by,correlation_id,reversal_of,status,accounting_period,source_event_id
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (journal_id, source_type, source_id, event_type, occurred_at or utc_now(), utc_now(), currency, memo, created_by, correlation_id, reversal_of, "posted", period, source_event_id),
+            )
+            for line in lines:
+                conn.execute(
+                    """
+                    INSERT INTO journal_lines(
+                        journal_line_id,journal_id,account,debit_minor,credit_minor,description,
+                        vehicle_id,trip_id,component_id,conductor_id,cost_center
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        new_id("line"),
+                        journal_id,
+                        line["account"],
+                        line.get("debit_minor", 0),
+                        line.get("credit_minor", 0),
+                        line.get("description"),
+                        line.get("vehicle_id"),
+                        line.get("trip_id"),
+                        line.get("component_id"),
+                        line.get("conductor_id"),
+                        line.get("cost_center"),
+                    ),
+                )
+            conn.execute("COMMIT")
+        self.audit("accounting.journal_posted", actor=created_by, payload={"journal_id": journal_id, "source_type": source_type, "source_id": source_id, "event_type": event_type}, correlation_id=correlation_id, causation_id=source_event_id)
+        return self.get_journal(journal_id)
+
+    def get_journal(self, journal_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            journal = conn.execute("SELECT * FROM journals WHERE journal_id=?", (journal_id,)).fetchone()
+            if not journal:
+                raise KeyError("journal not found")
+            lines = conn.execute("SELECT * FROM journal_lines WHERE journal_id=?", (journal_id,)).fetchall()
+        result = dict(journal)
+        result["lines"] = [dict(line) for line in lines]
+        result["checks"] = check_ledger_balance(
+            [{"account": line["account"], "debit_minor": line["debit_minor"], "credit_minor": line["credit_minor"]} for line in lines]
+        )
+        return result
+
+    def list_journals(self, *, source_type: str | None = None, source_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        query = "SELECT journal_id FROM journals WHERE 1=1"
+        params: list[Any] = []
+        if source_type:
+            query += " AND source_type=?"
+            params.append(source_type)
+        if source_id:
+            query += " AND source_id=?"
+            params.append(source_id)
+        query += " ORDER BY posted_at DESC LIMIT ?"
+        params.append(min(max(limit, 1), 1000))
+        with self.connect() as conn:
+            ids = [row["journal_id"] for row in conn.execute(query, params).fetchall()]
+        return [self.get_journal(journal_id) for journal_id in ids]
+
+    def reverse_journal(self, journal_id: str, *, reversal_reason: str, created_by: str) -> dict[str, Any]:
+        original = self.get_journal(journal_id)
+        reversal_lines = reverse_journal_lines(original["lines"])
+        reversal = self.post_journal(
+            source_type="reversal",
+            source_id=journal_id,
+            event_type="accounting.journal_reversed",
+            lines=[
+                {"account": line["account"], "debit_minor": line["debit_minor"], "credit_minor": line["credit_minor"], "description": "Reversal: " + (line.get("description") or ""), "vehicle_id": line.get("vehicle_id"), "trip_id": line.get("trip_id"), "component_id": line.get("component_id"), "conductor_id": line.get("conductor_id"), "cost_center": line.get("cost_center")}
+                for line in reversal_lines
+            ],
+            created_by=created_by,
+            memo="Reversal of " + journal_id + ": " + reversal_reason,
+            reversal_of=journal_id,
+            correlation_id=original.get("correlation_id"),
+            source_event_id=journal_id,
+            currency=original["currency"],
+        )
+        return reversal
+
+    def trial_balance(self) -> dict[str, Any]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT account, SUM(debit_minor) AS debit_minor, SUM(credit_minor) AS credit_minor
+                FROM journal_lines GROUP BY account ORDER BY account
+                """
+            ).fetchall()
+        accounts = [{"account": r["account"], "debit_minor": r["debit_minor"], "credit_minor": r["credit_minor"], "balance_minor": r["debit_minor"] - r["credit_minor"]} for r in rows]
+        total_debit = sum(a["debit_minor"] for a in accounts)
+        total_credit = sum(a["credit_minor"] for a in accounts)
+        return {"accounts": accounts, "total_debit_minor": total_debit, "total_credit_minor": total_credit, "balanced": total_debit == total_credit, "currency": CURRENCY}
+
+    def post_conductor_revenue(self, *, trip_id: str, conductor_id: str, amount_minor: int, source_id: str, created_by: str) -> dict[str, Any]:
+        require_minor_unit(amount_minor, "amount_minor")
+        return self.post_journal(
+            source_type="conductor_collection",
+            source_id=source_id,
+            event_type="conductor.collection_reported",
+            lines=[
+                {"account": "conductor_cash_clearing", "debit_minor": amount_minor, "trip_id": trip_id, "conductor_id": conductor_id},
+                {"account": "passenger_revenue", "credit_minor": amount_minor, "trip_id": trip_id, "conductor_id": conductor_id},
+            ],
+            created_by=created_by,
+            memo="Conductor revenue; policy + verification separate",
+            correlation_id=trip_id,
+        )
+
+    def post_conductor_remittance(self, *, conductor_id: str, amount_minor: int, source_id: str, created_by: str, trip_id: str | None = None) -> dict[str, Any]:
+        require_minor_unit(amount_minor, "amount_minor")
+        return self.post_journal(
+            source_type="conductor_remittance",
+            source_id=source_id,
+            event_type="conductor.remittance_recorded",
+            lines=[
+                {"account": "bank", "debit_minor": amount_minor, "trip_id": trip_id, "conductor_id": conductor_id},
+                {"account": "conductor_cash_clearing", "credit_minor": amount_minor, "trip_id": trip_id, "conductor_id": conductor_id},
+            ],
+            created_by=created_by,
+            correlation_id=trip_id,
+        )
+
+    def post_verified_maintenance_invoice(self, invoice_id: str, *, created_by: str, account: str = "maintenance_expense") -> dict[str, Any]:
+        if account not in {"maintenance_expense", "tire_expense", "brake_expense", "fuel_expense"}:
+            raise ValueError("invalid expense account")
+        with self.connect() as conn:
+            invoice = conn.execute("SELECT * FROM invoices WHERE invoice_id=?", (invoice_id,)).fetchone()
+        if not invoice:
+            raise KeyError("invoice not found")
+        if not invoice["verified"] or not invoice["approved_by"]:
+            raise ValueError("verified_and_approved_invoice_required")
+        existing = self.list_journals(source_type="maintenance_invoice", source_id=invoice_id, limit=10)
+        if any(j["event_type"] == "maintenance.invoice_verified" for j in existing):
+            raise ValueError("duplicate_posting")
+        total = int(invoice["total_minor"])
+        return self.post_journal(
+            source_type="maintenance_invoice",
+            source_id=invoice_id,
+            event_type="maintenance.invoice_verified",
+            lines=[
+                {"account": account, "debit_minor": total, "vehicle_id": invoice["vehicle_id"], "component_id": invoice["component_id"]},
+                {"account": "accounts_payable", "credit_minor": total, "vehicle_id": invoice["vehicle_id"], "component_id": invoice["component_id"]},
+            ],
+            created_by=created_by,
+            memo="Verified invoice; tax/capital/accrual policy requires accounting review",
+            correlation_id=invoice["work_order_id"],
+            source_event_id=invoice_id,
+            currency=invoice["currency"],
+        )
+
+    def reconciliation(self) -> dict[str, Any]:
+        trial = self.trial_balance()
+        invoice_issues: list[dict[str, Any]] = []
+        with self.connect() as conn:
+            verified_unposted = [dict(r) for r in conn.execute("SELECT * FROM invoices WHERE verified=1 AND reconciliation_status!='reconciled'").fetchall()]
+            verified_fuel_unrecorded = [dict(r) for r in conn.execute("SELECT * FROM fuel_records WHERE verified=1").fetchall()]
+        journals = self.list_journals(limit=5000)
+        posted_invoice_ids = {j["source_id"] for j in journals if j["source_type"] == "maintenance_invoice"}
+        for invoice in verified_unposted:
+            if invoice["invoice_id"] not in posted_invoice_ids:
+                invoice_issues.append({"invoice_id": invoice["invoice_id"], "issue": "verified_not_posted_or_reconciled", "total_minor": invoice["total_minor"]})
+        trip_reports = [self.trip_reconciliation(t["trip_id"]) for t in self.list_trips()]
+        return {
+            "trial_balance": trial,
+            "invoice_issues": invoice_issues,
+            "trip_reconciliation_exception_count": sum(1 for t in trip_reports if t["human_review_required"]),
+            "trip_reconciliation": trip_reports,
+            "verified_fuel_record_count": len(verified_fuel_unrecorded),
+            "unknowns": ["unverified_source", "conductor_revenue", "payment", "allocation", "period", "external_accounting"],
+            "human_review_required": bool(invoice_issues or trip_reports or not trial["balanced"]),
+            "no_silent_correction": True,
+        }
+
+    # ---------- reports + append-only correction + review ----------
+    def save_report(self, *, report_type: str, scope_type: str, scope_id: str | None, payload: dict[str, Any], evidence_ids: list[str] | None = None, source_event_ids: list[str] | None = None) -> dict[str, Any]:
+        report_id = new_id("report")
+        with self._lock, self.connect() as conn:
+            version_row = conn.execute("SELECT COALESCE(MAX(version),0)+1 AS version FROM reports WHERE report_type=? AND scope_type=? AND scope_id IS ?", (report_type, scope_type, scope_id)).fetchone()
+            version = int(version_row["version"]) if version_row else 1
+            conn.execute(
+                """
+                INSERT INTO reports(report_id,report_type,scope_type,scope_id,generated_at,version,payload_json,evidence_json,source_event_ids_json,review_status)
+                VALUES(?,?,?,?,?,?,?,?,?,?)
+                """,
+                (report_id, report_type, scope_type, scope_id, utc_now(), version, json.dumps(payload, default=str), json.dumps(evidence_ids or []), json.dumps(source_event_ids or []), "draft"),
+            )
+        return self.get_report(report_id)
+
+    def get_report(self, report_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM reports WHERE report_id=?", (report_id,)).fetchone()
+        if not row:
+            raise KeyError("report not found")
+        return _json_fields(dict(row), ["payload_json", "evidence_json", "source_event_ids_json", "corrections_json"])
+
+    def list_reports(self, *, report_type: str | None = None, scope_type: str | None = None, scope_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        query = "SELECT * FROM reports WHERE 1=1"
+        params: list[Any] = []
+        if report_type:
+            query += " AND report_type=?"
+            params.append(report_type)
+        if scope_type:
+            query += " AND scope_type=?"
+            params.append(scope_type)
+        if scope_id is not None:
+            query += " AND scope_id IS ?"
+            params.append(scope_id)
+        query += " ORDER BY version DESC LIMIT ?"
+        params.append(min(max(limit, 1), 1000))
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [_json_fields(dict(row), ["payload_json", "evidence_json", "source_event_ids_json", "corrections_json"]) for row in rows]
+
+    def review_report(self, report_id: str, *, action: str, reviewer: str, corrections: list[dict[str, Any]] | None = None, note: str | None = None) -> dict[str, Any]:
+        """Append a reviewed report version; original report + source + correction remain intact."""
+        current = self.get_report(report_id)
+        if action not in {"accept", "reject", "correct", "defer", "approve_final", "add_investigation_finding"}:
+            raise ValueError("invalid review action")
+        new_status = {"accept": "human_reviewed", "reject": "rejected", "correct": "corrected_draft", "defer": "deferred", "approve_final": "final", "add_investigation_finding": "human_reviewed"}[action]
+        existing_corrections = current.get("corrections", []) or current.get("corrections_json", [])
+        if isinstance(existing_corrections, str):
+            existing_corrections = json.loads(existing_corrections)
+        appended = list(existing_corrections)
+        for correction in corrections or []:
+            appended.append({**correction, "reviewer": reviewer, "created_at": utc_now(), "reason": correction.get("reason") or note or "human correction", "original_preserved": True})
+
+        new_report_id = new_id("report")
+        with self._lock, self.connect() as conn:
+            raw = conn.execute("SELECT * FROM reports WHERE report_id=?", (report_id,)).fetchone()
+            if not raw:
+                raise KeyError("report not found")
+            version_query = "SELECT COALESCE(MAX(version),0)+1 AS version FROM reports WHERE report_type=? AND scope_type=? AND scope_id IS ?"
+            version_row = conn.execute(version_query, (raw["report_type"], raw["scope_type"], raw["scope_id"])).fetchone()
+            version = int(version_row["version"]) if version_row else int(raw["version"]) + 1
+            conn.execute(
+                """
+                INSERT INTO reports(
+                    report_id,report_type,scope_type,scope_id,generated_at,version,payload_json,
+                    evidence_json,review_status,reviewed_by,corrections_json,source_event_ids_json,
+                    model_version,prompt_version,schema_version,policy_version
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    new_report_id,
+                    raw["report_type"],
+                    raw["scope_type"],
+                    raw["scope_id"],
+                    utc_now(),
+                    version,
+                    raw["payload_json"],
+                    raw["evidence_json"],
+                    new_status,
+                    reviewer,
+                    json.dumps(appended),
+                    raw["source_event_ids_json"],
+                    raw["model_version"],
+                    raw["prompt_version"],
+                    raw["schema_version"],
+                    raw["policy_version"],
+                ),
+            )
+        self.audit("ai.report_reviewed", actor=reviewer, payload={"report_id": new_report_id, "previous_report_id": report_id, "action": action, "note": note, "corrections_added": len(corrections or [])})
+        return self.get_report(new_report_id)
+
+    # ---------- conditional scheduled reservation + sandbox payment + QR ----------
+    def create_scheduled_trip(
+        self,
+        *,
+        vehicle_id: str,
+        route_name: str | None = None,
+        scheduled_start: str,
+        scheduled_end: str,
+        capacity: int,
+        fare_minor: int,
+        currency: str = CURRENCY,
+        trip_id: str | None = None,
+        origin: str | None = None,
+        destination: str | None = None,
+        bus_type: str | None = None,
+        trip_code: str | None = None,
+        operator: str | None = None,
+        amenities: list[str] | None = None,
+    ) -> dict[str, Any]:
+        self.get_vehicle(vehicle_id)
+        require_non_negative(capacity, "capacity")
+        require_minor_unit(fare_minor, "fare_minor")
+        trip_id = trip_id or new_id("scheduled-trip")
+        origin = origin or ""
+        destination = destination or ""
+        derived_route = route_name or (origin + " to " + destination if origin or destination else trip_id)
+        trip_code = trip_code or trip_id[:12].upper()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO scheduled_trips(
+                    trip_id,vehicle_id,route_name,scheduled_start,scheduled_end,capacity,fare_minor,currency,
+                    created_at,origin,destination,bus_type,trip_code,operator,amenities_json
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    trip_id,
+                    vehicle_id,
+                    derived_route,
+                    scheduled_start,
+                    scheduled_end,
+                    capacity,
+                    fare_minor,
+                    currency,
+                    utc_now(),
+                    origin,
+                    destination,
+                    bus_type,
+                    trip_code,
+                    operator,
+                    json.dumps(amenities or []),
+                ),
+            )
+        return {
+            "trip_id": trip_id,
+            "vehicle_id": vehicle_id,
+            "route_name": derived_route,
+            "scheduled_start": scheduled_start,
+            "scheduled_end": scheduled_end,
+            "capacity": capacity,
+            "fare_minor": fare_minor,
+            "currency": currency,
+            "origin": origin,
+            "destination": destination,
+            "bus_type": bus_type,
+            "trip_code": trip_code,
+            "operator": operator,
+            "amenities": amenities or [],
+        }
+
+    def list_scheduled_trips(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM scheduled_trips ORDER BY scheduled_start").fetchall()
+        output = []
+        for row in rows:
+            item = _json_fields(dict(row), ["amenities_json"])
+            item.pop("amenities_json", None)
+            output.append(item)
+        return output
+
+    def search_scheduled_trips(
+        self,
+        *,
+        origin: str = "",
+        destination: str = "",
+        date: str | None = None,
+        hide_fully_booked: bool = False,
+    ) -> list[dict[str, Any]]:
+        trips = self.list_scheduled_trips()
+        origin_key = normalize_alias(origin)
+        destination_key = normalize_alias(destination)
+        date_key = (date or "")[:10]
+        results: list[dict[str, Any]] = []
+        for trip in trips:
+            trip_origin = trip.get("origin") or ""
+            trip_destination = trip.get("destination") or ""
+            if origin_key and origin_key not in normalize_alias(trip_origin):
+                continue
+            if destination_key and destination_key not in normalize_alias(trip_destination):
+                continue
+            if date_key:
+                scheduled_date = str(trip.get("scheduled_start") or "")[:10]
+                if scheduled_date != date_key:
+                    continue
+            availability = self.seat_availability(trip["trip_id"])
+            trip["available_seats"] = availability["available_seats"]
+            trip["unavailable_seats"] = availability["unavailable_seats"]
+            trip["seats_left"] = len(availability["available_seats"])
+            trip["capacity"] = availability["capacity"]
+            if hide_fully_booked and trip["seats_left"] == 0:
+                continue
+            results.append(trip)
+        return results
+
+    def seat_availability(self, trip_id: str) -> dict[str, Any]:
+        self._expire_holds()
+        with self.connect() as conn:
+            trip = conn.execute("SELECT * FROM scheduled_trips WHERE trip_id=?", (trip_id,)).fetchone()
+            if not trip:
+                raise KeyError("scheduled trip not found")
+            active_states = ",".join("?" for _ in ACTIVE_RESERVATION_STATES)
+            rows = conn.execute(
+                f"SELECT seat_number FROM reservations WHERE trip_id=? AND status IN ({active_states})",
+                (trip_id, *ACTIVE_RESERVATION_STATES),
+            ).fetchall()
+        unavailable = sorted(int(row["seat_number"]) for row in rows)
+        capacity = int(trip["capacity"])
+        available = [seat for seat in range(1, capacity + 1) if seat not in unavailable]
+        return {"trip_id": trip_id, "capacity": capacity, "unavailable_seats": unavailable, "available_seats": available, "server_authoritative": True}
+
+    def hold_reservation(
+        self,
+        *,
+        trip_id: str,
+        customer_name: str,
+        seat_number: int,
+        customer_contact: str | None = None,
+        reservation_id: str | None = None,
+        hold_minutes: int = 10,
+        pickup: str | None = None,
+        dropoff: str | None = None,
+        passenger_count: int = 1,
+    ) -> dict[str, Any]:
+        if not customer_name.strip():
+            raise ValueError("customer_name required")
+        if not isinstance(seat_number, int) or seat_number < 1:
+            raise ValueError("seat_number must be positive integer")
+        self._expire_holds()
+        reservation_id = reservation_id or new_id("reservation")
+        now = datetime.now(timezone.utc)
+        hold_expires_at = (now + timedelta(minutes=max(1, hold_minutes))).isoformat()
+        with self._lock, self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                trip = conn.execute("SELECT * FROM scheduled_trips WHERE trip_id=?", (trip_id,)).fetchone()
+                if not trip:
+                    raise KeyError("scheduled trip not found")
+                if seat_number > int(trip["capacity"]):
+                    raise ValueError("seat_out_of_range")
+                active_states = ",".join("?" for _ in ACTIVE_RESERVATION_STATES)
+                conflict = conn.execute(
+                    f"SELECT reservation_id FROM reservations WHERE trip_id=? AND seat_number=? AND status IN ({active_states}) LIMIT 1",
+                    (trip_id, seat_number, *ACTIVE_RESERVATION_STATES),
+                ).fetchone()
+                if conflict:
+                    raise ValueError("seat_unavailable")
+                conn.execute(
+                    """
+                    INSERT INTO reservations(
+                        reservation_id,trip_id,customer_name,customer_contact,seat_number,status,
+                        hold_expires_at,price_minor,currency,created_at,pickup,dropoff,passenger_count
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        reservation_id,
+                        trip_id,
+                        customer_name.strip(),
+                        customer_contact,
+                        seat_number,
+                        "held",
+                        hold_expires_at,
+                        trip["fare_minor"],
+                        trip["currency"],
+                        utc_now(),
+                        pickup or trip["origin"] if "origin" in trip.keys() else pickup,
+                        dropoff or trip["destination"] if "destination" in trip.keys() else dropoff,
+                        max(1, int(passenger_count)),
+                    ),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return self.get_reservation(reservation_id)
+
+    def _expire_holds(self) -> None:
+        with self._lock, self.connect() as conn:
+            conn.execute("UPDATE reservations SET status='expired' WHERE status='held' AND hold_expires_at<?", (utc_now(),))
+
+    def get_reservation(self, reservation_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM reservations WHERE reservation_id=?", (reservation_id,)).fetchone()
+        if not row:
+            raise KeyError("reservation not found")
+        return dict(row)
+
+    def list_reservations(self, *, trip_id: str | None = None, customer_name: str | None = None) -> list[dict[str, Any]]:
+        self._expire_holds()
+        query = "SELECT * FROM reservations WHERE 1=1"
+        params: list[Any] = []
+        if trip_id:
+            query += " AND trip_id=?"
+            params.append(trip_id)
+        if customer_name:
+            query += " AND customer_name=?"
+            params.append(customer_name)
+        query += " ORDER BY created_at DESC"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def pay_reservation(self, reservation_id: str, *, payment_reference: str, idempotency_key: str | None = None, amount_minor: int | None = None, currency: str | None = None) -> dict[str, Any]:
+        """Sandbox payment verification adapter; no real provider or card data."""
+        reservation = self.get_reservation(reservation_id)
+        if reservation["status"] == "confirmed" and reservation["payment_status"] == "paid":
+            return self.reservation_with_ticket(reservation_id)
+        if reservation["status"] != "held":
+            raise ValueError("reservation_not_payable")
+        if reservation["hold_expires_at"] and reservation["hold_expires_at"] < utc_now():
+            raise ValueError("hold_expired")
+        if amount_minor is not None and amount_minor != reservation["price_minor"]:
+            raise ValueError("payment_amount_mismatch")
+        if currency is not None and currency != reservation["currency"]:
+            raise ValueError("payment_currency_mismatch")
+        if not payment_reference.startswith("sandbox-"):
+            raise ValueError("sandbox_payment_reference_required")
+
+        key = idempotency_key or payment_reference
+        with self._lock, self.connect() as conn:
+            existing_payment = conn.execute("SELECT * FROM payments WHERE idempotency_key=?", (key,)).fetchone()
+            if existing_payment:
+                return self.reservation_with_ticket(reservation_id)
+
+        payment_id = new_id("payment")
+        credential = self._qr_credential(reservation_id, version=1)
+        ticket_id = new_id("ticket")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "INSERT INTO payments(payment_id,reservation_id,provider,provider_payment_id,amount_minor,currency,status,idempotency_key,created_at,paid_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (payment_id, reservation_id, "sandbox", payment_reference, reservation["price_minor"], reservation["currency"], "succeeded", key, now, now),
+                )
+                conn.execute("UPDATE reservations SET status='confirmed',payment_status='paid',payment_reference=?,confirmed_at=? WHERE reservation_id=?", (payment_reference, now, reservation_id))
+                conn.execute("INSERT INTO tickets(ticket_id,reservation_id,trip_id,seat_number,credential,status,issued_at) VALUES(?,?,?,?,?,?,?)", (ticket_id, reservation_id, reservation["trip_id"], reservation["seat_number"], credential, "valid", now))
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        self.audit("payment.succeeded", payload={"reservation_id": reservation_id, "payment_id": payment_id, "amount_minor": reservation["price_minor"], "provider": "sandbox"})
+        self.audit("ticket.issued", payload={"reservation_id": reservation_id, "ticket_id": ticket_id, "seat_number": reservation["seat_number"]})
+        try:
+            self.post_journal(
+                source_type="scheduled_payment",
+                source_id=payment_id,
+                event_type="payment.succeeded",
+                lines=[
+                    {"account": "payment_gateway_clearing", "debit_minor": reservation["price_minor"], "trip_id": reservation["trip_id"]},
+                    {"account": "passenger_revenue", "credit_minor": reservation["price_minor"], "trip_id": reservation["trip_id"]},
+                ],
+                created_by="sandbox-payment",
+                correlation_id=reservation_id,
+                source_event_id=payment_id,
+                currency=reservation["currency"],
+            )
+        except ValueError:
+            # Reconciliation can recover; payment + ticket aren't silently rolled back.
+            self.audit("finance.reconciliation_exception", payload={"reservation_id": reservation_id, "payment_id": payment_id, "reason": "ledger_posting_failed"})
+        return self.reservation_with_ticket(reservation_id)
+
+    def reservation_with_ticket(self, reservation_id: str) -> dict[str, Any]:
+        reservation = self.get_reservation(reservation_id)
+        with self.connect() as conn:
+            ticket = conn.execute("SELECT * FROM tickets WHERE reservation_id=?", (reservation_id,)).fetchone()
+        return {**reservation, "ticket": dict(ticket) if ticket else None}
+
+    def _qr_credential(self, reservation_id: str, *, version: int) -> str:
+        random = secrets.token_urlsafe(18)
+        payload = f"{reservation_id}.{version}.{random}"
+        signature = hmac.new(self._secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        return payload + "." + signature
+
+    def verify_ticket_credential(self, credential: str) -> tuple[bool, str | None]:
+        parts = credential.split(".")
+        if len(parts) != 4:
+            return False, "malformed"
+        reservation_id, version, random, supplied_signature = parts
+        payload = ".".join(parts[:3])
+        expected = hmac.new(self._secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, supplied_signature):
+            return False, "invalid_signature"
+        with self.connect() as conn:
+            ticket = conn.execute("SELECT * FROM tickets WHERE reservation_id=?", (reservation_id,)).fetchone()
+        if not ticket:
+            return False, "not_found"
+        if int(version) != int(ticket["version"]):
+            return False, "wrong_version"
+        if ticket["credential"] != credential:
+            return False, "superseded_credential"
+        if ticket["status"] == "used":
+            return False, "already_used"
+        if ticket["status"] != "valid":
+            return False, ticket["status"]
+        return True, None
+
+    def scan_ticket(self, *, credential: str, scan_event_id: str, trip_id: str | None = None, scan_type: str = "check_in", scan_timestamp: str | None = None) -> dict[str, Any]:
+        # scan_event_id is deduplicated in events.
+        if not scan_event_id:
+            raise ValueError("scan_event_id required")
+        with self.connect() as conn:
+            prior = conn.execute("SELECT * FROM events WHERE event_id=?", (scan_event_id,)).fetchone()
+            if prior:
+                return {"accepted": True, "duplicate": True, "result": "duplicate_retry"}
+        valid, reason = self.verify_ticket_credential(credential)
+        accepted = False
+        if not valid:
+            result = reason or "rejected"
+        else:
+            with self.connect() as conn:
+                ticket = conn.execute("SELECT * FROM tickets WHERE credential=?", (credential,)).fetchone()
+            if trip_id and ticket and trip_id != ticket["trip_id"]:
+                result = "wrong_trip"
+            else:
+                accepted = True
+                result = "accepted"
+                if scan_type == "check_in":
+                    if ticket and ticket["checked_in_at"]:
+                        accepted = False
+                        result = "already_checked_in"
+                    else:
+                        with self._lock, self.connect() as conn:
+                            conn.execute("UPDATE tickets SET checked_in_at=? WHERE ticket_id=?", (scan_timestamp or utc_now(), ticket["ticket_id"] if ticket else ""))
+                            conn.execute("UPDATE reservations SET status='checked_in' WHERE reservation_id=? AND status='confirmed'", (ticket["reservation_id"] if ticket else "",))
+                elif scan_type == "use":
+                    with self._lock, self.connect() as conn:
+                        conn.execute("UPDATE tickets SET status='used' WHERE ticket_id=?", (ticket["ticket_id"] if ticket else "",))
+                        conn.execute("UPDATE reservations SET status='completed' WHERE reservation_id=?", (ticket["reservation_id"] if ticket else "",))
+        self.append_event(
+            "ticket.scan",
+            event_id=scan_event_id,
+            occurred_at=scan_timestamp or utc_now(),
+            source="android_qr_scan",
+            trip_id=trip_id,
+            payload={"accepted": accepted, "result": result, "scan_type": scan_type, "credential_presented": bool(credential)},
+            raw={"scan_event_id": scan_event_id, "scan_type": scan_type, "trip_id": trip_id},  # raw credential intentionally omitted
+            actor_type="user",
+            actor_id="scanner",
+        )
+        return {"accepted": accepted, "result": result, "scan_event_id": scan_event_id}
+
+    def cancel_reservation(self, reservation_id: str, *, reason: str, actor: str, refund: bool = True) -> dict[str, Any]:
+        reservation = self.get_reservation(reservation_id)
+        if reservation["status"] in {"cancelled", "refunded"}:
+            return reservation
+        with self._lock, self.connect() as conn:
+            conn.execute("UPDATE reservations SET status='cancelled',cancelled_at=?,refund_status=? WHERE reservation_id=?", (utc_now(), "refund_pending" if refund else "no_refund_policy", reservation_id))
+            conn.execute("UPDATE tickets SET status='cancelled',cancelled_at=? WHERE reservation_id=?", (utc_now(), reservation_id))
+        if reservation["payment_status"] == "paid" and refund:
+            with self._lock, self.connect() as conn:
+                payment = conn.execute("SELECT * FROM payments WHERE reservation_id=? AND status='succeeded' LIMIT 1", (reservation_id,)).fetchone()
+            if payment:
+                reversal = self.reverse_journal(self._find_journal_id(source_type="scheduled_payment", source_id=payment["payment_id"]), reversal_reason=reason, created_by=actor) if self._find_journal_id(source_type="scheduled_payment", source_id=payment["payment_id"]) else None
+                with self._lock, self.connect() as conn:
+                    conn.execute("UPDATE payments SET status='refunded',refunded_at=? WHERE payment_id=?", (utc_now(), payment["payment_id"]))
+                    conn.execute("UPDATE reservations SET payment_status='refunded',status='refunded',refund_status='refunded' WHERE reservation_id=?", (reservation_id,))
+                self.audit("payment.refunded", actor=actor, payload={"reservation_id": reservation_id, "reversal_journal_id": reversal["journal_id"] if reversal else None, "reason": reason})
+        self.audit("reservation.cancelled", actor=actor, payload={"reservation_id": reservation_id, "reason": reason, "refund": refund})
+        return self.get_reservation(reservation_id)
+
+    def _find_journal_id(self, *, source_type: str, source_id: str) -> str | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT journal_id FROM journals WHERE source_type=? AND source_id=? LIMIT 1", (source_type, source_id)).fetchone()
+        return row["journal_id"] if row else None
+
+    def reissue_ticket(self, reservation_id: str, *, actor: str) -> dict[str, Any]:
+        reservation = self.get_reservation(reservation_id)
+        if reservation["status"] not in {"confirmed", "checked_in", "completed"}:
+            raise ValueError("reservation_not_eligible")
+        with self._lock, self.connect() as conn:
+            ticket = conn.execute("SELECT * FROM tickets WHERE reservation_id=?", (reservation_id,)).fetchone()
+            if not ticket:
+                raise KeyError("ticket not found")
+            version = int(ticket["version"]) + 1
+            credential = self._qr_credential(reservation_id, version=version)
+            conn.execute("UPDATE tickets SET credential=?,version=?,status='valid',checked_in_at=NULL WHERE ticket_id=?", (credential, version, ticket["ticket_id"]))
+            conn.execute("UPDATE reservations SET status='confirmed' WHERE reservation_id=? AND status='checked_in'", (reservation_id,))
+        self.audit("ticket.reissued", actor=actor, payload={"reservation_id": reservation_id, "version": version})
+        return self.reservation_with_ticket(reservation_id)
+
+    def mark_no_show(self, reservation_id: str, *, actor: str) -> dict[str, Any]:
+        reservation = self.get_reservation(reservation_id)
+        if reservation["status"] != "confirmed":
+            raise ValueError("only_confirmed_reservation_can_be_no_show")
+        with self._lock, self.connect() as conn:
+            conn.execute("UPDATE reservations SET status='no_show',no_show=1 WHERE reservation_id=?", (reservation_id,))
+            conn.execute("UPDATE tickets SET status='expired' WHERE reservation_id=? AND status='valid'", (reservation_id,))
+        self.audit("reservation.no_show", actor=actor, payload={"reservation_id": reservation_id})
+        return self.get_reservation(reservation_id)
+
+    def record_walk_on(self, *, trip_id: str, paying: int = 1, revenue_minor: int | None = None, actor: str = "conductor-test") -> dict[str, Any]:
+        require_non_negative(paying, "paying")
+        if revenue_minor is not None:
+            require_minor_unit(revenue_minor, "revenue_minor")
+        self.audit("conductor.walk_on", actor=actor, payload={"trip_id": trip_id, "paying": paying, "revenue_minor": revenue_minor}, trip_id=trip_id)
+        return {"trip_id": trip_id, "walk_on": paying, "revenue_minor": revenue_minor, "recorded": True}
+
+    def _scalar(self, query: str) -> Any:
+        with self.connect() as conn:
+            row = conn.execute(query).fetchone()
+        return list(row)[0] if row else None
+
+
+# ---------- helpers ----------
+
+def require_non_negative(value: Any, name: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError(f"{name} must be non-negative integer")
+    return value
+
+
+def _event_dict(row: sqlite3.Row) -> dict[str, Any]:
+    result = dict(row)
+    result["payload"] = json.loads(result.pop("payload_json") or "{}")
+    raw = result.pop("raw_json", None)
+    result["raw"] = json.loads(raw) if raw else None
+    return result
+
+
+def _stopover_dict(row: sqlite3.Row) -> dict[str, Any]:
+    result = dict(row)
+    result["evidence_ids"] = json.loads(result.pop("evidence_json") or "[]")
+    result["conductor_confirmed"] = bool(result.get("conductor_confirmed"))
+    result["revenue_recorded"] = bool(result.get("revenue_recorded"))
+    result["revenue_verified"] = bool(result.get("revenue_verified"))
+    result["counts_recorded"] = bool(result.get("counts_recorded"))
+    return result
+
+
+def _json_fields(row: dict[str, Any], fields: list[str]) -> dict[str, Any]:
+    for field in fields:
+        value = row.get(field)
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value or ("[]" if field.endswith("_json") else "{}"))
+                if field == "payload_json":
+                    row["payload"] = parsed
+                elif field == "evidence_json":
+                    row["evidence_ids"] = parsed
+                elif field == "source_event_ids_json":
+                    row["source_event_ids"] = parsed
+                elif field == "corrections_json":
+                    row["corrections"] = parsed
+                elif field == "parts_json":
+                    row["parts"] = parsed
+                else:
+                    row[field.removesuffix("_json")] = parsed
+            except json.JSONDecodeError:
+                row[field.removesuffix("_json")] = value
+    return row
+
+
+def _sum_ints(values: Iterable[Any]) -> int | None:
+    known = [v for v in values if isinstance(v, int) and v >= 0]
+    return sum(known) if known else None
+
+
+def _sum_floats(values: Iterable[Any]) -> float | None:
+    known = [float(v) for v in values if v is not None]
+    return sum(known) if known else None

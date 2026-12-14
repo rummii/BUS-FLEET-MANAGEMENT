@@ -1,0 +1,1393 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from .ai import LocalEvidenceBoundAI
+from .domain import detect_stopovers, utc_now
+from .schemas import *
+from .store import (
+    CONDUCTOR_ROLES,
+    FINANCE_ROLES,
+    MAINTENANCE_ROLES,
+    Store,
+    new_id,
+)
+
+APP_ROOT = Path(__file__).resolve().parents[1]
+SANDBOX_ROOT = APP_ROOT
+
+app = FastAPI(
+    title="Bus Fleet Prototype Sandbox API",
+    version="0.1.0",
+    description="Provincial flag-stop + fleet + conductor + electronic head count + stopover + tracking + efficiency + maintenance + financial + conditional assistive AI. Sandbox only.",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://127.0.0.1:8000", "http://localhost:8000", "http://127.0.0.1:5173", "http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+store = Store(os.getenv("BUS_FLEET_DB", str(APP_ROOT / "sandbox.db")))
+realtime_connections: set[WebSocket] = set()
+
+
+async def realtime_broadcast(event: dict[str, Any]) -> None:
+    """Prototype in-process fanout. Replace with Redis/Kafka + shared fanout for multi-instance."""
+    stale: list[WebSocket] = []
+    message = event
+    for connection in list(realtime_connections):
+        try:
+            await connection.send_json(message)
+        except Exception:
+            stale.append(connection)
+    for connection in stale:
+        realtime_connections.discard(connection)
+
+
+@app.websocket("/v1/realtime")
+async def realtime(websocket: WebSocket) -> None:
+    """Versioned realtime contract. Production requires OIDC + per-channel + object + tenant + vehicle + trip + field permissions."""
+    await websocket.accept()
+    realtime_connections.add(websocket)
+    await websocket.send_json({"event_type": "connection.ready", "event_version": 1, "occurred_at": utc_now(), "source": "backend", "payload": {"mode": "sandbox", "auth": "not_production", "unknown_not_zero": True}})
+    try:
+        while True:
+            # Clients may send ping + subscription requests; source events enter through authenticated API adapters.
+            message = await websocket.receive_json()
+            if message.get("type") == "ping":
+                await websocket.send_json({"event_type": "pong", "occurred_at": utc_now(), "source": "backend", "payload": {}})
+            elif message.get("type") == "subscribe":
+                await websocket.send_json({"event_type": "subscription.acknowledged", "occurred_at": utc_now(), "source": "backend", "payload": {"requested": message.get("events", []), "server_filtering": "production_required"}})
+    except WebSocketDisconnect:
+        realtime_connections.discard(websocket)
+    except Exception:
+        realtime_connections.discard(websocket)
+        raise
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException) -> Any:
+    accepts_html = "text/html" in request.headers.get("accept", "")
+    if exc.status_code == 404 and request.url.path.startswith("/customer") and accepts_html:
+        return FileResponse(APP_ROOT / "apps" / "customer" / "404.html", status_code=404)
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
+
+
+@app.exception_handler(KeyError)
+async def key_error_handler(_request: Request, exc: KeyError) -> Any:
+    raise HTTPException(status_code=404, detail=str(exc).strip("'")) from exc
+
+
+@app.exception_handler(ValueError)
+async def value_error_handler(_request: Request, exc: ValueError) -> Any:
+    raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.exception_handler(RuntimeError)
+async def runtime_error_handler(_request: Request, exc: RuntimeError) -> Any:
+    raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+# ---------- identity + authorization (sandbox; production requires OIDC) ----------
+
+def actor(request: Request) -> str:
+    return request.headers.get("x-actor") or request.headers.get("x-user") or "sandbox-user"
+
+
+def role(request: Request) -> str:
+    return request.headers.get("x-role", "viewer").strip().lower()
+
+
+def require_role(request: Request, allowed: set[str], *, admin_override: bool = True) -> str:
+    current = role(request)
+    permitted = set(allowed)
+    if admin_override:
+        permitted.add("admin")
+    if current not in permitted:
+        raise HTTPException(status_code=403, detail="insufficient_role")
+    return actor(request)
+
+
+# ---------- root + health + contracts ----------
+
+@app.get("/", response_class=HTMLResponse)
+def root() -> str:
+    return """
+    <html><head><title>Bus Fleet Prototype Sandbox</title></head><body>
+    <h1>Bus Fleet Prototype Sandbox</h1>
+    <p>Sandbox only; no production connection. Conditional + evidence + review + verification required.</p>
+    <ul>
+      <li><a href="/customer/">Customer</a></li>
+      <li><a href="/conductor/">Conductor</a></li>
+      <li><a href="/maintenance/">Separate Fleet Efficiency &amp; Financial Control Maintenance Tablet</a></li>
+      <li><a href="/admin/">Operator + Auditor + Finance + Fleet + Dispatch</a></li>
+      <li><a href="/docs">OpenAPI</a></li>
+    </ul>
+    </body></html>
+    """
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> Response:
+    return Response(status_code=204)
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    return {"status": "ok", "mode": "sandbox", "time": utc_now(), "production": False, "version": app.version}
+
+
+@app.get("/v1/system/info")
+def system_info() -> dict[str, Any]:
+    return {
+        "name": "Bus Fleet Prototype Sandbox",
+        "version": app.version,
+        "mode": "sandbox",
+        "operating_modes": ["ProvincialFlagStopMode", "ScheduledReservationMode_conditional"],
+        "conductor_payment_baseline": True,
+        "random_stops": True,
+        "designated_stops_required": False,
+        "advance_reservation_required": False,
+        "ai_provider": "local-evidence-drafter-v1",
+        "ai_assistive_only": True,
+        "source_of_truth": "backend + immutable event log + verified source + correction + reconciliation",
+        "unknown_not_zero": True,
+        "estimated_not_actual": True,
+        "human_review_required": True,
+        "production_deployment": False,
+    }
+
+
+# ---------- vehicles + tracking ----------
+
+@app.post("/v1/vehicles")
+def register_vehicle(payload: VehicleIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.register_vehicle(**payload.model_dump(), actor=user)
+
+
+@app.get("/v1/vehicles")
+def list_vehicles() -> list[dict[str, Any]]:
+    return store.list_vehicles()
+
+
+@app.get("/v1/vehicles/{vehicle_id}")
+def get_vehicle(vehicle_id: str) -> dict[str, Any]:
+    return store.get_vehicle(vehicle_id)
+
+
+@app.post("/v1/device/location")
+async def device_location(payload: LocationIn, request: Request) -> dict[str, Any]:
+    require_role(request, {"conductor", "driver", "fleet_manager", "device", "operator", "admin"})
+    data = payload.model_dump()
+    inserted, event_id = store.record_location(**data)
+    if inserted:
+        await realtime_broadcast(
+            {
+                "event_id": event_id,
+                "event_type": "vehicle.location",
+                "event_version": 1,
+                "occurred_at": data.get("timestamp") or utc_now(),
+                "received_at": data.get("received_at") or utc_now(),
+                "source": data.get("source") or "android_phone",
+                "vehicle_id": payload.vehicle_id,
+                "trip_id": payload.trip_id,
+                "payload": {
+                    "latitude": payload.latitude,
+                    "longitude": payload.longitude,
+                    "accuracy_meters": payload.accuracy_meters,
+                    "speed_meters_per_second": payload.speed_meters_per_second,
+                    "heading_degrees": payload.heading_degrees,
+                    "odometer": payload.odometer,
+                    "sequence": payload.sequence,
+                },
+            }
+        )
+    return {"inserted": inserted, "event_id": event_id, "duplicate": not inserted}
+
+
+@app.post("/v1/device/events")
+def device_events(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """Open-ended versioned peripheral event intake; unknown types retained raw."""
+    require_role(request, {"conductor", "driver", "mechanic", "fleet_manager", "device", "operator", "admin"})
+    event_type = str(payload.get("event_type") or payload.get("type") or "device.event")
+    inserted, event_id = store.append_event(
+        event_type,
+        payload=payload.get("payload") if isinstance(payload.get("payload"), dict) else payload,
+        raw=payload,
+        event_id=payload.get("event_id"),
+        occurred_at=payload.get("occurred_at") or payload.get("timestamp"),
+        received_at=payload.get("received_at"),
+        source=str(payload.get("source") or "peripheral"),
+        vehicle_id=payload.get("vehicle_id"),
+        trip_id=payload.get("trip_id"),
+        stopover_id=payload.get("stopover_id"),
+        correlation_id=payload.get("correlation_id"),
+        causation_id=payload.get("causation_id"),
+        actor_type="device",
+        actor_id=str(payload.get("device_id") or payload.get("sensor_id") or "peripheral"),
+        event_version=int(payload.get("event_version", 1)),
+    )
+    return {"inserted": inserted, "event_id": event_id, "duplicate": not inserted}
+
+
+@app.get("/v1/buses/{bus_number}/location")
+def bus_location_by_number(bus_number: str, stale_after_seconds: int = 60) -> dict[str, Any]:
+    return store.vehicle_location_by_number(bus_number, stale_after_seconds=stale_after_seconds)
+
+
+@app.get("/v1/buses/{bus_number}/trip")
+def bus_trip_by_number(bus_number: str) -> dict[str, Any]:
+    vehicle = store.find_vehicle_by_number(bus_number)
+    if not vehicle:
+        return {"query": bus_number, "tracking_status": "not_found", "trip": None}
+    trips = store.list_trips(vehicle_id=vehicle["vehicle_id"], status="active")
+    return {"query": bus_number, "vehicle_id": vehicle["vehicle_id"], "bus_number": vehicle["bus_number"], "trip": trips[0] if trips else None, "tracking_status": "on_trip" if trips else "no_active_trip"}
+
+
+@app.get("/v1/buses/{bus_number}/stream")
+def bus_stream_by_number(bus_number: str) -> dict[str, Any]:
+    """Realtime-ready contract. WebSocket `/v1/realtime` contract documented in docs."""
+    return {"query": bus_number, "stream_type": "websocket", "websocket_path": "/v1/realtime", "current": store.vehicle_location_by_number(bus_number), "note": "Sandbox provides in-process live fanout + current snapshot; production requires per-channel + object + vehicle + trip + tenant permissions + shared multi-instance fanout."}
+
+
+@app.get("/v1/vehicles/{vehicle_id}/location")
+def vehicle_location(vehicle_id: str, stale_after_seconds: int = 60) -> dict[str, Any]:
+    return store.vehicle_location(vehicle_id, stale_after_seconds=stale_after_seconds)
+
+
+@app.get("/v1/vehicles/{vehicle_id}/history")
+def vehicle_history(vehicle_id: str, limit: int = 100) -> list[dict[str, Any]]:
+    return store.location_history(vehicle_id, limit=limit)
+
+
+@app.get("/v1/trips/{trip_id}/location-history")
+def trip_location_history(trip_id: str, limit: int = 1000) -> list[dict[str, Any]]:
+    return store.trip_location_history(trip_id, limit=limit)
+
+
+# ---------- provincial trip + random stopover + conductor + headcount + revenue ----------
+
+@app.post("/v1/trips")
+def start_trip(payload: TripStartIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES)
+    return store.start_trip(**payload.model_dump(), actor=user)
+
+
+@app.get("/v1/trips")
+def list_trips(vehicle_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+    return store.list_trips(vehicle_id=vehicle_id, status=status)
+
+
+@app.get("/v1/trips/{trip_id}")
+def get_trip(trip_id: str) -> dict[str, Any]:
+    return store.get_trip(trip_id)
+
+
+@app.post("/v1/trips/{trip_id}/end")
+def end_trip(trip_id: str, payload: TripEndIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES)
+    return store.end_trip(trip_id, **payload.model_dump(), actor=user)
+
+
+@app.post("/v1/trips/{trip_id}/stopovers")
+async def add_stopover(trip_id: str, payload: StopoverIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES)
+    result = store.add_stopover(trip_id, **payload.model_dump(), actor=user)
+    await realtime_broadcast({"event_id": new_id("realtime-stopover"), "event_type": "stopover.updated", "event_version": 1, "occurred_at": result["start_time"], "received_at": utc_now(), "source": result.get("source", "conductor"), "vehicle_id": result["vehicle_id"], "trip_id": trip_id, "stopover_id": result["stopover_id"], "payload": result})
+    if any(result.get(field) is not None for field in ["boarding", "alighting", "occupancy_before", "occupancy_after", "paying", "free", "revenue_minor"]):
+        await realtime_broadcast({"event_id": new_id("realtime-headcount"), "event_type": "headcount.updated", "event_version": 1, "occurred_at": result["start_time"], "received_at": utc_now(), "source": result.get("source", "conductor"), "vehicle_id": result["vehicle_id"], "trip_id": trip_id, "stopover_id": result["stopover_id"], "payload": result})
+    return result
+
+
+@app.get("/v1/trips/{trip_id}/stopovers")
+def list_stopovers(trip_id: str) -> list[dict[str, Any]]:
+    return store.list_stopovers(trip_id)
+
+
+@app.post("/v1/trips/{trip_id}/stopovers/detect")
+def detect_trip_stopovers(trip_id: str, request: Request, payload: StopoverDetectIn | None = None) -> dict[str, Any]:
+    """Detect candidates from raw GPS; does not infer passengers + payment + reason."""
+    trip = store.get_trip(trip_id)
+    payload = payload or StopoverDetectIn()
+    location_events = store.trip_location_history(trip_id, limit=5000)
+    source_events = [
+        {**event, "timestamp": event["timestamp"], "latitude": event["latitude"], "longitude": event["longitude"], "accuracy_meters": event.get("accuracy_meters"), "speed_meters_per_second": event.get("speed_meters_per_second"), "event_id": event["event_id"]}
+        for event in location_events
+    ]
+    candidates = detect_stopovers(
+        source_events,
+        trip_id=trip_id,
+        vehicle_id=trip["vehicle_id"],
+        min_duration_seconds=payload.min_duration_seconds,
+        stop_radius_meters=payload.stop_radius_meters,
+        stop_speed_meters_per_second=payload.stop_speed_meters_per_second,
+        source=payload.source,
+    )
+    created = []
+    for candidate in candidates:
+        created.append(
+            store.add_stopover(
+                trip_id,
+                start_time=candidate["start_time"],
+                end_time=candidate["end_time"],
+                duration_seconds=candidate["duration_seconds"],
+                latitude=candidate["latitude"],
+                longitude=candidate["longitude"],
+                accuracy_meters=candidate.get("accuracy_meters"),
+                stopover_type="unknown",
+                evidence_ids=candidate.get("evidence_ids", []),
+                source="gps_ai" if payload.source == "gps" else payload.source,
+                conductor_confirmed=False,
+                stopover_id=candidate["stopover_id"],
+            )
+        )
+    return {"trip_id": trip_id, "candidate_count": len(candidates), "created_count": len(created), "created": created, "conditional": True, "unknowns": ["passenger_activity", "reason", "revenue", "conductor_confirmation"], "note": "GPS halt candidates only; conductor/sensor/CCTV/payment + human review required."}
+
+
+@app.get("/v1/stopovers/{stopover_id}")
+def get_stopover(stopover_id: str) -> dict[str, Any]:
+    return store.get_stopover(stopover_id)
+
+
+@app.post("/v1/stopovers/{stopover_id}/correct")
+def correct_stopover(stopover_id: str, payload: CorrectionIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES | {"auditor"})
+    return store.correct_stopover(stopover_id, **payload.model_dump(), actor=user)
+
+
+@app.get("/v1/trips/{trip_id}/reconciliation")
+def trip_reconciliation(trip_id: str) -> dict[str, Any]:
+    return store.trip_reconciliation(trip_id)
+
+
+@app.post("/v1/trips/{trip_id}/remittance")
+def trip_remittance(trip_id: str, payload: ConductorRemittanceIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES | {"finance"})
+    return store.remittance(trip_id=trip_id, **payload.model_dump(exclude={"trip_id"}), actor=user)
+
+
+@app.post("/v1/conductor/remittances")
+def conductor_remittance(payload: ConductorRemittanceIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES | {"finance"})
+    return store.remittance(**payload.model_dump(), actor=user)
+
+
+@app.post("/v1/conductor/walk-on")
+def conductor_walk_on(trip_id: str, payload: ConductorWalkOnIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES)
+    return store.record_walk_on(trip_id=trip_id, paying=payload.paying, revenue_minor=payload.revenue_minor, actor=user)
+
+
+@app.post("/v1/trips/{trip_id}/conductor/walk-on-payment")
+def conductor_walk_on_payment(trip_id: str, payload: WalkOnPaymentIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES)
+    return store.record_walk_on_payment(
+        trip_id=trip_id,
+        conductor_id=user,
+        paying=payload.paying,
+        revenue_minor=payload.revenue_minor,
+        currency=payload.currency,
+        payment_type=payload.payment_type,
+        fare_source=payload.fare_source,
+        suggested_fare_minor=payload.suggested_fare_minor,
+        agreed_fare_minor=payload.agreed_fare_minor,
+        free=payload.free,
+        rejected=payload.rejected,
+        receipt_reference=payload.receipt_reference,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        accuracy_meters=payload.accuracy_meters,
+        evidence_ids=payload.evidence_ids,
+        actor=user,
+    )
+
+
+@app.post("/v1/trips/{trip_id}/occupancy-checkpoint")
+def occupancy_checkpoint(trip_id: str, payload: OccupancyCheckpointIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES)
+    return store.add_occupancy_checkpoint(
+        trip_id=trip_id,
+        total_onboard=payload.total_onboard,
+        checkpoint_name=payload.checkpoint_name,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        accuracy_meters=payload.accuracy_meters,
+        evidence_ids=payload.evidence_ids,
+        actor=user,
+    )
+
+
+@app.get("/v1/trips/{trip_id}/occupancy-checkpoints")
+def list_occupancy_checkpoints(trip_id: str) -> dict[str, Any]:
+    checkpoints = store.list_occupancy_checkpoints(trip_id)
+    return {"trip_id": trip_id, "checkpoints": checkpoints, "count": len(checkpoints)}
+
+
+@app.post("/v1/trips/{trip_id}/schedule-checkpoints")
+def schedule_checkpoints(trip_id: str, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES | {"fleet_manager", "admin"})
+    return store.schedule_checkpoints_for_trip(trip_id=trip_id)
+
+
+@app.get("/v1/trips/{trip_id}/pending-checkpoints")
+def pending_checkpoints(trip_id: str) -> dict[str, Any]:
+    schedules = store.get_pending_checkpoints(trip_id)
+    return {"trip_id": trip_id, "pending_checkpoints": schedules, "count": len(schedules)}
+
+
+@app.post("/v1/checkpoints/{schedule_id}/total-onboard")
+def input_checkpoint_total_onboard(
+    schedule_id: str,
+    payload: CheckpointInputIn,
+    request: Request,
+) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES)
+    return store.input_checkpoint_total_onboard(
+        schedule_id=schedule_id,
+        total_onboard=payload.total_onboard,
+        conductor_id=user,
+    )
+
+
+@app.post("/v1/trips/{trip_id}/issue-onboarding-ticket")
+def issue_onboarding_ticket(
+    trip_id: str,
+    payload: IssueOnboardingTicketIn,
+    request: Request,
+) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES)
+    return store.issue_onboarding_ticket(
+        trip_id=trip_id,
+        conductor_id=user,
+        ticket_id=payload.ticket_id,
+        boarding_location_name=payload.boarding_location_name,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        accuracy_meters=payload.accuracy_meters,
+        expires_in_minutes=payload.expires_in_minutes,
+    )
+
+
+@app.get("/v1/trips/{trip_id}/onboarding-tickets")
+def list_onboarding_tickets(trip_id: str) -> dict[str, Any]:
+    with store.connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM onboarding_tickets WHERE trip_id=? ORDER BY boarding_timestamp",
+            (trip_id,),
+        ).fetchall()
+    tickets = []
+    for row in rows:
+        tickets.append({
+            "ticket_id": row["ticket_id"],
+            "trip_id": row["trip_id"],
+            "version": row["version"],
+            "boarding_location_name": row["boarding_location_name"],
+            "boarding_timestamp": row["boarding_timestamp"],
+            "expires_at": row["expires_at"],
+            "status": row["status"],
+            "scanned_at": row["scanned_at"],
+            "unknowns": [],
+        })
+    return {"trip_id": trip_id, "onboarding_tickets": tickets, "count": len(tickets)}
+
+
+@app.post("/v1/stopovers/{stopover_id}/stopover-type")
+def input_stopover_type(
+    stopover_id: str,
+    payload: StopoverTypeIn,
+    request: Request,
+) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES)
+    return store.input_stopover_type(
+        stopover_id=stopover_id,
+        stopover_type=payload.stopover_type,
+        note=payload.note,
+        conductor_id=user,
+    )
+
+
+@app.post("/v1/trips/{trip_id}/auto-stopover")
+def auto_detect_stopover(trip_id: str, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES | {"fleet_manager", "admin"})
+    # Get current GPS location for the vehicle
+    trip = store.get_trip(trip_id)
+    with store.connect() as conn:
+        gps = conn.execute(
+            "SELECT * FROM vehicle_current_location WHERE vehicle_id=? ORDER BY updated_at DESC LIMIT 1",
+            (trip["vehicle_id"],),
+        ).fetchone()
+    return store.auto_detect_stopover_from_gps(
+        trip_id=trip_id,
+        vehicle_id=trip["vehicle_id"],
+        start_time=utc_now(),
+        latitude=gps["latitude"] if gps else None,
+        longitude=gps["longitude"] if gps else None,
+        accuracy_meters=gps["accuracy_meters"] if gps else None,
+        source="gps_auto",
+    )
+
+
+@app.get("/v1/trips/{trip_id}/pending-stopovers")
+def pending_stopovers(trip_id: str) -> dict[str, Any]:
+    stopovers = store.list_pending_stopover_types(trip_id)
+    # Return only the fields the conductor needs to confirm type
+    simplified = [
+        {
+            "stopover_id": s["stopover_id"],
+            "start_time": s["start_time"],
+            "duration_seconds": s["duration_seconds"],
+            "latitude": s["latitude"],
+            "longitude": s["longitude"],
+            "location_name": s["location_name"],
+            "stopover_type": s["stopover_type"],
+            "detection_status": s["detection_status"],
+        }
+        for s in stopovers
+    ]
+    return {"trip_id": trip_id, "pending_stopovers": simplified, "count": len(simplified)}
+
+
+@app.post("/v1/trips/{trip_id}/printable-receipt-qr")
+def generate_printable_receipt_qr(trip_id: str, payload: PrintableReceiptQrIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES)
+    return store.generate_printable_receipt_qr(
+        trip_id=trip_id,
+        conductor_id=user,
+        ticket_id=payload.ticket_id,
+        revenue_minor=payload.revenue_minor,
+        currency=payload.currency,
+        payment_type=payload.payment_type,
+        receipt_reference=payload.receipt_reference,
+        expires_in_minutes=payload.expires_in_minutes,
+        actor=user,
+    )
+
+
+@app.get("/v1/trips/{trip_id}/printable-receipt-qr/{receipt_qr_id}")
+def get_printable_receipt_qr(trip_id: str, receipt_qr_id: str) -> dict[str, Any]:
+    with store.connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM printable_receipt_qrs WHERE receipt_qr_id=? AND trip_id=?",
+            (receipt_qr_id, trip_id),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="receipt QR not found")
+    return {
+        "receipt_qr_id": row["receipt_qr_id"],
+        "receipt_id": row["receipt_id"],
+        "trip_id": row["trip_id"],
+        "version": row["version"],
+        "random": row["random"],
+        "signature": row["signature"],
+        "issued_at": row["issued_at"],
+        "expires_at": row["expires_at"],
+        "status": row["status"],
+        "currency": row["currency"],
+        "revenue_minor": row["revenue_minor"],
+        "payment_type": row["payment_type"],
+    }
+
+
+@app.post("/v1/trips/{trip_id}/verify-receipt-qr")
+def verify_receipt_qr(trip_id: str, payload: VerifyReceiptQrIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES | {"auditor", "finance", "admin"})
+    if payload.receipt_qr_id:
+        result = store.verify_printable_receipt_qr(receipt_qr_id=payload.receipt_qr_id, signature=payload.signature)
+    elif payload.receipt_id:
+        result = store.verify_printable_receipt_qr(receipt_id=payload.receipt_id, signature=payload.signature)
+    else:
+        raise HTTPException(status_code=422, detail="receipt_qr_id or receipt_id required")
+    # QR scan does not independently verify payment or revenue; record the scan event only
+    store.append_event(
+        "receipt.qr_scanned",
+        payload={"receipt_qr_id": payload.receipt_qr_id, "receipt_id": payload.receipt_id, "result": result.get("result"), "accepted": result.get("accepted")},
+        source="conductor",
+        trip_id=trip_id,
+        actor_type="user",
+        actor_id=user,
+    )
+    return result
+
+
+@app.get("/v1/trips/{trip_id}/full-report")
+def full_trip_report(trip_id: str) -> dict[str, Any]:
+    return store.unified_trip_report(trip_id)
+
+
+# ---------- Fixed vehicle device: geofence (admin) ----------
+
+@app.post("/v1/vehicles/{vehicle_id}/geofence")
+def set_vehicle_geofence(vehicle_id: str, payload: VehicleGeofenceIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, FINANCE_ROLES | {"fleet_manager"})
+    return store.set_vehicle_geofence(
+        vehicle_id=vehicle_id,
+        depot_latitude=payload.depot_latitude,
+        depot_longitude=payload.depot_longitude,
+        depot_radius_meters=payload.depot_radius_meters,
+        geofence_name=payload.geofence_name,
+        active=payload.active,
+        admin_id=user,
+    )
+
+
+@app.get("/v1/vehicles/{vehicle_id}/geofence")
+def get_vehicle_geofence_endpoint(vehicle_id: str) -> dict[str, Any] | None:
+    return store.get_vehicle_geofence(vehicle_id)
+
+
+# ---------- Fixed vehicle device: telemetry (GPS + ignition) ----------
+
+@app.post("/v1/vehicles/{vehicle_id}/telemetry")
+def record_vehicle_telemetry(vehicle_id: str, payload: VehicleTelemetryIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES | {"fleet_manager", "admin"})
+    return store.record_vehicle_telemetry(
+        vehicle_id=vehicle_id,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        accuracy_meters=payload.accuracy_meters,
+        speed_meters_per_second=payload.speed_meters_per_second,
+        heading_degrees=payload.heading_degrees,
+        odometer=payload.odometer,
+        engine_on=payload.engine_on,
+        timestamp=payload.timestamp,
+        event_id=payload.event_id,
+        trip_id=payload.trip_id,
+        source=payload.source,
+        device_id=payload.device_id,
+        raw=payload.raw,
+    )
+
+
+# ---------- Auto trip detection from geofence ----------
+
+@app.post("/v1/trips/auto-detect")
+def auto_detect_trip(
+    vehicle_id: str,
+    detection_type: str,
+    trigger_reason: str,
+    geofence_id: str | None = None,
+    latitude: float | None = None,
+    longitude: float | None = None,
+    timestamp: str | None = None,
+    request: Request = None,
+) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES | {"fleet_manager", "admin"})
+    return store.auto_detect_trip(
+        vehicle_id=vehicle_id,
+        detection_type=detection_type,
+        trigger_reason=trigger_reason,
+        geofence_id=geofence_id,
+        latitude=latitude,
+        longitude=longitude,
+        timestamp=timestamp,
+    )
+
+
+@app.post("/v1/trips/auto-detect/{detection_id}/confirm")
+def confirm_auto_trip(
+    detection_id: str,
+    trip_id: str,
+    confirmed_by: str,
+    request: Request,
+) -> dict[str, Any]:
+    user = require_role(request, FINANCE_ROLES | {"fleet_manager"})
+    return store.confirm_auto_trip(
+        detection_id=detection_id,
+        trip_id=trip_id,
+        confirmed_by=user,
+    )
+
+
+# ---------- APC / CCTV third-party sensor counts ----------
+
+@app.post("/v1/trips/{trip_id}/apc-count")
+def record_apc_count(trip_id: str, payload: ApcCountIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES | {"fleet_manager", "admin"})
+    return store.record_apc_count(
+        trip_id=trip_id,
+        vehicle_id=payload.vehicle_id,
+        stopover_id=payload.stopover_id,
+        stop_sequence=payload.stop_sequence,
+        stop_latitude=payload.stop_latitude,
+        stop_longitude=payload.stop_longitude,
+        boarding_count=payload.boarding_count,
+        alighting_count=payload.alighting_count,
+        timestamp=payload.timestamp,
+        source=payload.source,
+        sensor_id=payload.sensor_id,
+        camera_id=payload.camera_id,
+        confidence=payload.confidence,
+        evidence_ids=payload.evidence_ids,
+    )
+
+
+@app.get("/v1/trips/{trip_id}/apc-counts")
+def list_apc_counts_endpoint(trip_id: str) -> dict[str, Any]:
+    counts = store.list_apc_counts(trip_id)
+    return {"trip_id": trip_id, "apc_counts": counts, "count": len(counts)}
+
+
+# ---------- Cash handover: conductor -> admin ----------
+
+@app.post("/v1/trips/{trip_id}/cash-handover")
+def record_cash_handover(trip_id: str, payload: CashHandoverIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES)
+    return store.record_cash_handover(
+        trip_id=trip_id,
+        conductor_id=user,
+        amount_minor=payload.amount_minor,
+        currency=payload.currency,
+        collected_by_conductor_minor=payload.collected_by_conductor_minor,
+        agreed_by_admin_minor=payload.agreed_by_admin_minor,
+        admin_id=payload.admin_id,
+        handover_timestamp=payload.handover_timestamp,
+        receipt_reference=payload.receipt_reference,
+        evidence_ids=payload.evidence_ids,
+        shortage_minor=payload.shortage_minor,
+        overage_minor=payload.overage_minor,
+        notes=payload.notes,
+    )
+
+
+@app.get("/v1/trips/{trip_id}/cash-handovers")
+def list_cash_handovers_endpoint(trip_id: str) -> dict[str, Any]:
+    handovers = store.list_cash_handovers(trip_id=trip_id)
+    return {"trip_id": trip_id, "cash_handovers": handovers, "count": len(handovers)}
+
+
+@app.get("/v1/conductor/cash-handovers")
+def list_conductor_cash_handovers_endpoint(conductor_id: str | None = None) -> dict[str, Any]:
+    handovers = store.list_cash_handovers(conductor_id=conductor_id)
+    return {"cash_handovers": handovers, "count": len(handovers)}
+
+
+# ---------- Admin: close trip (admin/auditor only) ----------
+
+@app.post("/v1/admin/trips/{trip_id}/close")
+def admin_close_trip(trip_id: str, payload: TripCloseIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, FINANCE_ROLES | {"fleet_manager"})
+    return store.close_trip(
+        trip_id=trip_id,
+        admin_id=user,
+        closing_reason=payload.closing_reason,
+        final_revenue_minor=payload.final_revenue_minor,
+        final_occupancy_end=payload.final_occupancy_end,
+        evidence_ids=payload.evidence_ids,
+        approval_notes=payload.approval_notes,
+    )
+
+
+# ---------- Admin: daily submission to accounting ----------
+
+@app.post("/v1/admin/daily-submission")
+def admin_daily_submission(payload: DailySubmissionIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, FINANCE_ROLES | {"fleet_manager"})
+    return store.submit_daily(
+        admin_id=user,
+        submission_date=payload.submission_date,
+        total_cash_minor=payload.total_cash_minor,
+        total_trips=payload.total_trips,
+        total_variance_minor=payload.total_variance_minor,
+        evidence_ids=payload.evidence_ids,
+        accounting_period=payload.accounting_period,
+        notes=payload.notes,
+    )
+
+
+# ---------- Offline event sync ----------
+
+@app.post("/v1/offline/queue")
+def queue_offline_event(payload: OfflineEventIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES | {"fleet_manager", "admin"})
+    return store.queue_offline_event(
+        event_type=payload.event_type,
+        payload=payload.payload,
+        occurred_at=payload.occurred_at,
+        source=payload.source,
+        vehicle_id=payload.vehicle_id,
+        trip_id=payload.trip_id,
+        device_id=payload.device_id,
+    )
+
+
+@app.get("/v1/offline/unsynced")
+def get_unsynced_offline_events(limit: int = 100) -> dict[str, Any]:
+    events = store.get_unsynced_offline_events(limit=limit)
+    return {"unsynced_events": events, "count": len(events)}
+
+
+@app.post("/v1/offline/{queue_id}/synced")
+def mark_offline_event_synced(queue_id: str) -> dict[str, Any]:
+    synced = store.mark_offline_event_synced(queue_id)
+    return {"queue_id": queue_id, "synced": synced}
+
+
+@app.post("/v1/conductor/collections/post")
+def post_conductor_collection(trip_id: str, conductor_id: str, amount_minor: int, request: Request) -> dict[str, Any]:
+    user = require_role(request, CONDUCTOR_ROLES | {"finance"})
+    return store.post_conductor_revenue(trip_id=trip_id, conductor_id=conductor_id, amount_minor=amount_minor, source_id=new_id("collection"), created_by=user)
+
+
+@app.post("/v1/conductor/remittances/post")
+def post_conductor_remittance(conductor_id: str, amount_minor: int, request: Request, trip_id: str | None = None) -> dict[str, Any]:
+    user = require_role(request, FINANCE_ROLES | {"conductor", "fleet_manager"})
+    return store.post_conductor_remittance(conductor_id=conductor_id, amount_minor=amount_minor, source_id=new_id("remittance"), created_by=user, trip_id=trip_id)
+
+
+@app.get("/v1/informal-stops")
+def informal_stops(radius_meters: float = 50.0) -> list[dict[str, Any]]:
+    return store.informal_stops(radius_meters=radius_meters)
+
+
+@app.get("/v1/electronic-headcount/trips/{trip_id}")
+def electronic_headcount(trip_id: str) -> dict[str, Any]:
+    return store.trip_reconciliation(trip_id)
+
+
+# ---------- fleet efficiency + conditional trip cost + fuel + odometer ----------
+
+@app.get("/v1/efficiency/trips/{trip_id}")
+def trip_efficiency(trip_id: str) -> dict[str, Any]:
+    return store.trip_efficiency(trip_id)
+
+
+@app.get("/v1/efficiency/vehicles/{vehicle_id}")
+def vehicle_efficiency(vehicle_id: str) -> list[dict[str, Any]]:
+    trips = store.list_trips(vehicle_id=vehicle_id, status="completed")
+    return [store.trip_efficiency(t["trip_id"]) for t in trips]
+
+
+@app.get("/v1/efficiency/routes/{route_name}")
+def route_efficiency(route_name: str) -> list[dict[str, Any]]:
+    trips = [t for t in store.list_trips(status="completed") if (t.get("route_name") or "").casefold() == route_name.casefold()]
+    return [store.trip_efficiency(t["trip_id"]) for t in trips]
+
+
+@app.get("/v1/efficiency/reports")
+def fleet_efficiency(period_days: int = 30) -> dict[str, Any]:
+    return store.fleet_efficiency(period_days=period_days)
+
+
+@app.post("/v1/efficiency/reconciliation/run")
+def efficiency_reconciliation(request: Request) -> dict[str, Any]:
+    require_role(request, FINANCE_ROLES | {"fleet_manager", "auditor"})
+    return store.reconciliation()
+
+
+@app.post("/v1/efficiency/reports/draft")
+def efficiency_report_draft(request: Request, period_days: int = 30) -> dict[str, Any]:
+    return LocalEvidenceBoundAI(store).fleet_efficiency_report(period_days=period_days)
+
+
+@app.get("/v1/trips/{trip_id}/cost")
+def trip_cost(trip_id: str) -> dict[str, Any]:
+    return store.trip_cost(trip_id)
+
+
+@app.post("/v1/trips/{trip_id}/cost")
+def trip_cost_with_overrides(trip_id: str, payload: TripCostIn, request: Request) -> dict[str, Any]:
+    require_role(request, FINANCE_ROLES | {"fleet_manager", "conductor"})
+    return store.trip_cost(trip_id, payload.data)
+
+
+@app.post("/v1/trips/{trip_id}/cost/recalculate")
+def trip_cost_recalculate(trip_id: str, request: Request, payload: TripCostIn | None = None) -> dict[str, Any]:
+    require_role(request, FINANCE_ROLES | {"fleet_manager"})
+    result = store.trip_cost(trip_id, (payload.data if payload else {}))
+    store.audit("trip.cost_recalculated", actor=actor(request), payload={"trip_id": trip_id}, trip_id=trip_id)
+    return result
+
+
+@app.post("/v1/fuel")
+def record_fuel(payload: FuelIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES | CONDUCTOR_ROLES)
+    verified_by = actor(request) if payload.verified else None
+    if payload.verified:
+        require_role(request, FINANCE_ROLES | {"mechanic", "fleet_manager"})
+    return store.record_fuel(**payload.model_dump(exclude={"verified"}), verified=payload.verified, verified_by=verified_by, actor=user)
+
+
+@app.post("/v1/odometer")
+def record_odometer(payload: OdometerIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES | CONDUCTOR_ROLES)
+    reading_id = new_id("odometer")
+    timestamp = payload.timestamp or utc_now()
+    with store._lock, store.connect() as conn:
+        conn.execute(
+            "INSERT INTO odometer_readings(reading_id,vehicle_id,trip_id,timestamp,odometer,engine_hours,source,verified,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (reading_id, payload.vehicle_id, payload.trip_id, timestamp, payload.odometer, payload.engine_hours, payload.source, int(payload.verified), utc_now()),
+        )
+    store.audit("vehicle.odometer_reading", actor=user, payload={"reading_id": reading_id, **payload.model_dump(exclude={"vehicle_id"})}, vehicle_id=payload.vehicle_id, trip_id=payload.trip_id)
+    return {"reading_id": reading_id, **payload.model_dump()}
+
+
+# ---------- separate maintenance + predictive + component + service + invoice + work-order + financial ----------
+
+@app.get("/v1/maintenance/service-roster")
+def service_roster(vehicle_id: str | None = None, current_date: str | None = None) -> list[dict[str, Any]]:
+    return store.service_roster(vehicle_id=vehicle_id, current_date=current_date)
+
+
+@app.get("/v1/maintenance/vehicles/{vehicle_id}")
+def maintenance_vehicle(vehicle_id: str) -> dict[str, Any]:
+    return {"vehicle": store.get_vehicle(vehicle_id), "service_roster": store.service_roster(vehicle_id=vehicle_id), "work_orders": store.list_work_orders(vehicle_id=vehicle_id), "efficiency": store.trip_efficiency(store.list_trips(vehicle_id=vehicle_id)[0]["trip_id"]) if store.list_trips(vehicle_id=vehicle_id) else None}
+
+
+@app.get("/v1/maintenance/vehicles/{vehicle_id}/components")
+def vehicle_components(vehicle_id: str) -> list[dict[str, Any]]:
+    return store.list_components(vehicle_id=vehicle_id)
+
+
+@app.post("/v1/maintenance/components")
+def register_component(payload: ComponentIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES)
+    return store.register_component(**payload.model_dump(), actor=user)
+
+
+@app.get("/v1/maintenance/components/{component_id}")
+def get_component(component_id: str) -> dict[str, Any]:
+    return store.get_component(component_id)
+
+
+@app.get("/v1/maintenance/components/{component_id}/history")
+def component_history(component_id: str) -> list[dict[str, Any]]:
+    return store.component_history(component_id)
+
+
+@app.get("/v1/maintenance/components/{component_id}/tire")
+def tire_component(component_id: str) -> dict[str, Any]:
+    component = store.get_component(component_id)
+    if component["component_type"] != "tire":
+        raise HTTPException(status_code=422, detail="not_a_tire_component")
+    return {"component": component, "service_due": store.service_roster(vehicle_id=component["vehicle_id"]), "conditional_remaining_life": _conditional_life(component)}
+
+
+@app.get("/v1/maintenance/components/{component_id}/brake")
+def brake_component(component_id: str) -> dict[str, Any]:
+    component = store.get_component(component_id)
+    if not component["component_type"].startswith("brake"):
+        raise HTTPException(status_code=422, detail="not_a_brake_component")
+    return {"component": component, "service_due": store.service_roster(vehicle_id=component["vehicle_id"]), "conditional_remaining_life": _conditional_life(component)}
+
+
+@app.get("/v1/maintenance/components/{component_id}/conditional-life")
+def conditional_life(component_id: str) -> dict[str, Any]:
+    return _conditional_life(store.get_component(component_id))
+
+
+def _conditional_life(component: dict[str, Any]) -> dict[str, Any]:
+    current_odometer = component.get("current_odometer") or component.get("last_service_odometer")
+    km_since_installation = None
+    if current_odometer is not None and component.get("installation_odometer") is not None:
+        km_since_installation = max(0.0, float(current_odometer) - float(component["installation_odometer"]))
+    remaining = None
+    if km_since_installation is not None and component.get("expected_life_km"):
+        remaining = max(0.0, float(component["expected_life_km"]) - km_since_installation)
+    return {"value_type": "conditional_estimate", "remaining_life_km_conditional": remaining, "actual_measured_condition": None, "confidence": 0.5 if remaining is not None else 0.0, "unknowns": ["actual_tread_or_pad_thickness", "pressure", "damage", "calibration", "inspection", "load", "road", "safety"], "safety": "inspection_required; no certification + replacement + release"}
+
+
+@app.post("/v1/maintenance/inspections")
+def maintenance_inspection(payload: ServiceIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES)
+    return store.record_service(**payload.model_dump(exclude={"verified"}), verified=payload.verified, verified_by=actor(request) if payload.verified else None, actor=user, service_type="inspect")
+
+
+@app.post("/v1/maintenance/service-events")
+def maintenance_service(payload: ServiceIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES)
+    if payload.verified:
+        require_role(request, MAINTENANCE_ROLES)
+    return store.record_service(**payload.model_dump(exclude={"verified"}), verified=payload.verified, verified_by=actor(request) if payload.verified else None, actor=user)
+
+
+@app.post("/v1/maintenance/tire-events")
+def tire_event(payload: ServiceIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES)
+    return store.record_service(**payload.model_dump(exclude={"verified"}), verified=payload.verified, verified_by=actor(request) if payload.verified else None, actor=user)
+
+
+@app.post("/v1/maintenance/brake-events")
+def brake_event(payload: ServiceIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES)
+    return store.record_service(**payload.model_dump(exclude={"verified"}), verified=payload.verified, verified_by=actor(request) if payload.verified else None, actor=user)
+
+
+@app.post("/v1/maintenance/fuel")
+def maintenance_fuel(payload: FuelIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES)
+    return store.record_fuel(**payload.model_dump(exclude={"verified"}), verified=payload.verified, verified_by=actor(request) if payload.verified else None, actor=user)
+
+
+@app.post("/v1/maintenance/odometer-readings")
+def maintenance_odometer(payload: OdometerIn, request: Request) -> dict[str, Any]:
+    return record_odometer(payload, request)
+
+
+@app.post("/v1/maintenance/work-orders")
+def create_work_order(payload: WorkOrderIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES)
+    return store.create_work_order(**payload.model_dump(), created_by=user if payload.created_by == "mechanic-test" else payload.created_by, actor=user)
+
+
+@app.get("/v1/maintenance/work-orders")
+def list_work_orders(vehicle_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+    return store.list_work_orders(vehicle_id=vehicle_id, status=status)
+
+
+@app.get("/v1/maintenance/work-orders/{work_order_id}")
+def get_work_order(work_order_id: str) -> dict[str, Any]:
+    return store.get_work_order(work_order_id)
+
+
+@app.patch("/v1/maintenance/work-orders/{work_order_id}")
+def patch_work_order(work_order_id: str, payload: WorkOrderTransitionIn, request: Request, action: str = "approve") -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES)
+    return store.transition_work_order(work_order_id, action=action, actor=user, approved_by=payload.approved_by, actual_cost_minor=payload.actual_cost_minor, invoice_id=payload.invoice_id, notes=payload.notes)
+
+
+@app.post("/v1/maintenance/work-orders/{work_order_id}/approve")
+def approve_work_order(work_order_id: str, request: Request, payload: WorkOrderTransitionIn | None = None) -> dict[str, Any]:
+    req = request
+    user = require_role(req, MAINTENANCE_ROLES)
+    payload = payload or WorkOrderTransitionIn()
+    return store.transition_work_order(work_order_id, action="approve", actor=user, approved_by=payload.approved_by or user, notes=payload.notes)
+
+
+@app.post("/v1/maintenance/work-orders/{work_order_id}/start")
+def start_work_order(work_order_id: str, request: Request) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES)
+    return store.transition_work_order(work_order_id, action="start", actor=user)
+
+
+@app.post("/v1/maintenance/work-orders/{work_order_id}/complete")
+def complete_work_order(work_order_id: str, request: Request, payload: WorkOrderTransitionIn | None = None) -> dict[str, Any]:
+    req = request
+    user = require_role(req, MAINTENANCE_ROLES)
+    payload = payload or WorkOrderTransitionIn()
+    return store.transition_work_order(work_order_id, action="complete", actor=user, approved_by=payload.approved_by or user, actual_cost_minor=payload.actual_cost_minor, invoice_id=payload.invoice_id, notes=payload.notes)
+
+
+@app.post("/v1/maintenance/work-orders/{work_order_id}/cancel")
+def cancel_work_order(work_order_id: str, request: Request, payload: WorkOrderTransitionIn | None = None) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES)
+    return store.transition_work_order(work_order_id, action="cancel", actor=user, notes=(payload.notes if payload else None))
+
+
+@app.post("/v1/maintenance/work-orders/{work_order_id}/defer")
+def defer_work_order(work_order_id: str, request: Request, payload: WorkOrderTransitionIn | None = None) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES)
+    return store.transition_work_order(work_order_id, action="defer", actor=user, notes=(payload.notes if payload else None))
+
+
+@app.post("/v1/maintenance/invoices")
+def create_invoice(payload: InvoiceIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES)
+    return store.record_invoice(**payload.model_dump(), created_by=user)
+
+
+@app.get("/v1/maintenance/invoices")
+def list_invoices(vehicle_id: str | None = None, verified: bool | None = None) -> list[dict[str, Any]]:
+    return store.list_invoices(vehicle_id=vehicle_id, verified=verified)
+
+
+@app.post("/v1/maintenance/invoices/{invoice_id}/verify")
+def verify_invoice(invoice_id: str, payload: InvoiceVerifyIn, request: Request) -> dict[str, Any]:
+    require_role(request, FINANCE_ROLES | {"mechanic", "fleet_manager"})
+    return store.verify_invoice(invoice_id, verified_by=payload.verified_by or actor(request), approved_by=payload.approved_by or actor(request), payment_status=payload.payment_status, reconciliation_status=payload.reconciliation_status)
+
+
+@app.post("/v1/maintenance/invoices/{invoice_id}/dispute")
+def dispute_invoice(invoice_id: str, request: Request, reason: str = "disputed") -> dict[str, Any]:
+    user = require_role(request, FINANCE_ROLES | {"mechanic", "fleet_manager"})
+    with store._lock, store.connect() as conn:
+        conn.execute("UPDATE invoices SET payment_status='disputed',reconciliation_status='disputed' WHERE invoice_id=?", (invoice_id,))
+    store.audit("maintenance.invoice_disputed", actor=user, payload={"invoice_id": invoice_id, "reason": reason})
+    return {"invoice_id": invoice_id, "disputed": True, "reason": reason}
+
+
+@app.post("/v1/maintenance/corrections")
+def maintenance_correction(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES | {"auditor"})
+    source_event_id = payload.get("correction_of") or payload.get("source_event_id") or payload.get("service_event_id")
+    inserted, event_id = store.append_event("maintenance.correction_recorded", payload=payload, source="maintenance_tablet", actor_type="user", actor_id=user, causation_id=source_event_id, vehicle_id=payload.get("vehicle_id"), trip_id=payload.get("trip_id"))
+    return {"event_id": event_id, "inserted": inserted, "original_preserved": True, "reason": payload.get("reason"), "correction_of": source_event_id}
+
+
+@app.get("/v1/maintenance/exceptions")
+def maintenance_exceptions() -> dict[str, Any]:
+    roster_attention = [r for r in store.service_roster() if r["due_status"] in {"overdue", "overdue_safety_check", "due", "due_soon", "inspection_required"}]
+    reconciliation = store.reconciliation()
+    return {"maintenance_attention": roster_attention, "reconciliation": reconciliation, "human_review_required": bool(roster_attention or reconciliation["human_review_required"])}
+
+
+# ---------- accounting + permissions + reconciliation + period + reversal ----------
+
+@app.get("/v1/accounting/accounts")
+def accounting_accounts() -> list[dict[str, Any]]:
+    with store.connect() as conn:
+        return [dict(row) for row in conn.execute("SELECT * FROM ledger_accounts ORDER BY account").fetchall()]
+
+
+@app.post("/v1/accounting/journals")
+def post_journal(payload: JournalIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, FINANCE_ROLES)
+    data = payload.model_dump(exclude={"lines", "created_by"})
+    return store.post_journal(**data, lines=[line.model_dump(exclude={"currency"}) for line in payload.lines], created_by=user)
+
+
+@app.get("/v1/accounting/journals")
+def list_journals(source_type: str | None = None, source_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+    return store.list_journals(source_type=source_type, source_id=source_id, limit=limit)
+
+
+@app.get("/v1/accounting/journals/{journal_id}")
+def get_journal(journal_id: str) -> dict[str, Any]:
+    return store.get_journal(journal_id)
+
+
+@app.post("/v1/accounting/journals/{journal_id}/reverse")
+def reverse_journal(journal_id: str, payload: ReverseJournalIn, request: Request) -> dict[str, Any]:
+    require_role(request, FINANCE_ROLES)
+    return store.reverse_journal(journal_id, reversal_reason=payload.reversal_reason, created_by=actor(request))
+
+
+@app.get("/v1/accounting/trial-balance")
+def trial_balance() -> dict[str, Any]:
+    return store.trial_balance()
+
+
+@app.get("/v1/accounting/reconciliation")
+def accounting_reconciliation() -> dict[str, Any]:
+    return store.reconciliation()
+
+
+@app.post("/v1/accounting/invoices/{invoice_id}/post")
+def post_verified_invoice(invoice_id: str, request: Request, account: str = "maintenance_expense") -> dict[str, Any]:
+    user = require_role(request, FINANCE_ROLES)
+    return store.post_verified_maintenance_invoice(invoice_id, created_by=user, account=account)
+
+
+@app.get("/v1/financial-controls")
+def financial_controls() -> dict[str, Any]:
+    return {"reconciliation": store.reconciliation(), "trial_balance": store.trial_balance(), "controls": {"integer_minor_units": True, "balanced_double_entry": True, "immutable_posted": True, "reversal_not_edit": True, "source_idempotency": True, "approval": True, "separation_of_duties": True, "duplicate_invoice_checks": True, "variance_checks": True, "period_checks": True, "tenant_object_permissions_production_required": True, "AI_cannot_post_or_approve": True, "human_review": True}}
+
+
+# ---------- events + replay + audit ----------
+
+@app.get("/v1/events")
+def events(event_type: str | None = None, trip_id: str | None = None, vehicle_id: str | None = None, stopover_id: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
+    return store.events(event_type=event_type, trip_id=trip_id, vehicle_id=vehicle_id, stopover_id=stopover_id, limit=limit)
+
+
+@app.get("/v1/audit")
+def audit(limit: int = 500) -> list[dict[str, Any]]:
+    return [event for event in store.events(limit=limit) if event["source"] == "audit" or event["event_type"].startswith("audit.") or event["event_type"].endswith("corrected") or event["event_type"].endswith("cancelled") or event["event_type"].endswith("recorded")]
+
+
+@app.post("/v1/events/{event_id}/processed/{consumer}")
+def mark_processed(event_id: str, consumer: str, request: Request) -> dict[str, Any]:
+    require_role(request, {"admin", "operator", "auditor"})
+    return {"event_id": event_id, "consumer": consumer, "newly_processed": store.mark_processed(consumer, event_id)}
+
+
+@app.get("/v1/events/contract")
+def event_contract() -> dict[str, Any]:
+    return {"event_version": 1, "envelope_required": ["event_id", "event_type", "event_version", "occurred_at", "received_at", "source", "payload"], "correction": "append-only correction + original + reason + evidence + actor + approval + version", "unknown_not_zero": True, "realtime": {"websocket_path": "/v1/realtime", "events": ["vehicle.location", "vehicle.status", "trip.updated", "stopover.candidate", "stopover.updated", "headcount.updated", "occupancy.updated", "trip.revenue", "trip.efficiency", "trip.cost", "maintenance.due", "maintenance.work_order", "maintenance.safety_hold", "finance.exception", "reconciliation.exception", "ai.report_ready", "booking.updated", "payment.updated"]}}
+
+
+# ---------- conditional scheduled reservation + ticket + payment + booking + QR ----------
+
+@app.post("/v1/scheduled/trips")
+def create_scheduled_trip(payload: ScheduledTripIn, request: Request) -> dict[str, Any]:
+    require_role(request, {"fleet_manager", "dispatcher", "operator", "admin"})
+    return store.create_scheduled_trip(**payload.model_dump())
+
+
+@app.get("/v1/scheduled/trips")
+def list_scheduled_trips() -> list[dict[str, Any]]:
+    return store.list_scheduled_trips()
+
+
+@app.get("/v1/scheduled/search")
+def scheduled_search(origin: str = "", destination: str = "", date: str | None = None, hide_fully_booked: bool = False) -> dict[str, Any]:
+    trips = store.search_scheduled_trips(origin=origin, destination=destination, date=date, hide_fully_booked=hide_fully_booked)
+    return {"origin": origin, "destination": destination, "date": (date or "")[:10], "trip_count": len(trips), "trips": trips, "hide_fully_booked": hide_fully_booked, "conditional": True, "value_type": "scheduled sandbox + server authoritative + verified policy pending"}
+
+
+@app.get("/v1/scheduled/trips/{trip_id}/seats")
+def scheduled_seats(trip_id: str) -> dict[str, Any]:
+    return store.seat_availability(trip_id)
+
+
+@app.post("/v1/scheduled/reservations/hold")
+def scheduled_hold(payload: ReservationIn, request: Request) -> dict[str, Any]:
+    require_role(request, {"customer", "counter_agent", "conductor", "operator", "admin"})
+    return store.hold_reservation(**payload.model_dump())
+
+
+@app.get("/v1/scheduled/reservations/{reservation_id}")
+def scheduled_reservation(reservation_id: str) -> dict[str, Any]:
+    return store.reservation_with_ticket(reservation_id)
+
+
+@app.post("/v1/scheduled/reservations/{reservation_id}/pay")
+def scheduled_pay(reservation_id: str, payload: ReservationPayIn, request: Request) -> dict[str, Any]:
+    require_role(request, {"customer", "counter_agent", "conductor", "operator", "admin"})
+    return store.pay_reservation(reservation_id, **payload.model_dump())
+
+
+@app.post("/v1/scheduled/reservations/{reservation_id}/checkout")
+def scheduled_checkout(reservation_id: str, payload: ReservationPayIn, request: Request) -> dict[str, Any]:
+    return scheduled_pay(reservation_id, payload, request)
+
+
+@app.get("/v1/scheduled/bookings")
+def scheduled_bookings(trip_id: str | None = None, customer_name: str | None = None) -> list[dict[str, Any]]:
+    return store.list_reservations(trip_id=trip_id, customer_name=customer_name)
+
+
+@app.get("/v1/scheduled/bookings/{reservation_id}")
+def scheduled_booking(reservation_id: str) -> dict[str, Any]:
+    return store.reservation_with_ticket(reservation_id)
+
+
+@app.post("/v1/scheduled/bookings/{reservation_id}/cancel")
+def scheduled_cancel(reservation_id: str, payload: CancelReservationIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"customer", "counter_agent", "conductor", "operator", "admin", "finance"})
+    return store.cancel_reservation(reservation_id, reason=payload.reason, actor=user, refund=payload.refund)
+
+
+@app.post("/v1/scheduled/bookings/{reservation_id}/reissue")
+def scheduled_reissue(reservation_id: str, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"customer", "counter_agent", "conductor", "operator", "admin"})
+    return store.reissue_ticket(reservation_id, actor=user)
+
+
+@app.post("/v1/scheduled/bookings/{reservation_id}/no-show")
+def scheduled_no_show(reservation_id: str, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"counter_agent", "conductor", "fleet_manager", "operator", "admin"})
+    return store.mark_no_show(reservation_id, actor=user)
+
+
+@app.post("/v1/ticket-scans")
+def ticket_scan(payload: TicketScanIn, request: Request) -> dict[str, Any]:
+    require_role(request, {"counter_agent", "conductor", "driver", "operator", "admin"})
+    return store.scan_ticket(**payload.model_dump())
+
+
+@app.post("/v1/scheduled/ticket-scans")
+def scheduled_ticket_scan(payload: TicketScanIn, request: Request) -> dict[str, Any]:
+    return ticket_scan(payload, request)
+
+
+@app.get("/v1/scheduled/payment/contract")
+def payment_contract() -> dict[str, Any]:
+    return {"provider": "sandbox", "real_payment": False, "no_raw_card": True, "payment_reference_required_prefix": "sandbox-", "checks": ["verified_provider", "amount", "currency", "idempotency", "state", "reconciliation", "approval"], "conditional_scheduled_reservation_only": True, "note": "Sandbox adapter verifies a synthetic sandbox reference; no external payment gateway."}
+
+
+# ---------- AI + versioned reports + human correction + approval ----------
+
+@app.post("/v1/ai/assist")
+def ai_assist(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """Schema-constrained assistive dispatcher; source + evidence + review required."""
+    kind = payload.get("kind") or payload.get("report_type") or "trip"
+    if kind in {"maintenance", "maintenance_report", "service_roster"}:
+        return LocalEvidenceBoundAI(store).maintenance_report(payload.get("vehicle_id"))
+    if kind in {"fleet", "efficiency", "financial", "fleet_efficiency"}:
+        return LocalEvidenceBoundAI(store).fleet_efficiency_report(int(payload.get("period_days", 30)))
+    trip_id = payload.get("trip_id")
+    if not trip_id:
+        raise ValueError("trip_id required for trip assistance")
+    return LocalEvidenceBoundAI(store).trip_report(trip_id)
+
+
+@app.post("/v1/trips/{trip_id}/ai-report")
+def trip_ai_report(trip_id: str, request: Request) -> dict[str, Any]:
+    return LocalEvidenceBoundAI(store).trip_report(trip_id)
+
+
+@app.post("/v1/trips/{trip_id}/audit-report/draft")
+def trip_audit_report_draft(trip_id: str, request: Request) -> dict[str, Any]:
+    return trip_ai_report(trip_id, request)
+
+
+@app.get("/v1/trips/{trip_id}/audit-report")
+def trip_audit_report(trip_id: str) -> dict[str, Any]:
+    reports = store.list_reports(report_type="provincial_flag_stop_audit", scope_type="trip", scope_id=trip_id, limit=1)
+    if reports:
+        saved = reports[0]
+        payload = saved.get("payload", {})
+        return {
+            **payload,
+            "report_id": saved["report_id"],
+            "version": saved["version"],
+            "review_status": saved["review_status"],
+            "reviewed_by": saved.get("reviewed_by"),
+            "corrections": saved.get("corrections", []),
+            "evidence": payload.get("evidence", saved.get("evidence", [])),
+        }
+    return LocalEvidenceBoundAI(store).trip_report(trip_id)
+
+
+@app.post("/v1/ai/reports/draft")
+def ai_report_draft(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    return ai_assist(payload, request)
+
+
+@app.post("/v1/maintenance/ai-report")
+def maintenance_ai_report(request: Request, vehicle_id: str | None = None) -> dict[str, Any]:
+    return LocalEvidenceBoundAI(store).maintenance_report(vehicle_id)
+
+
+@app.post("/v1/maintenance-tablet/ai-report")
+def maintenance_tablet_ai_report(request: Request, vehicle_id: str | None = None) -> dict[str, Any]:
+    return LocalEvidenceBoundAI(store).maintenance_report(vehicle_id)
+
+
+@app.get("/v1/ai/reports/{report_id}")
+def get_ai_report(report_id: str) -> dict[str, Any]:
+    return store.get_report(report_id)
+
+
+@app.post("/v1/ai/reports/{report_id}/review")
+def review_ai_report(report_id: str, payload: ReportReviewIn, request: Request) -> dict[str, Any]:
+    require_role(request, {"conductor", "mechanic", "fleet_manager", "finance", "auditor", "admin"})
+    return store.review_report(report_id, action=payload.action, reviewer=actor(request), corrections=payload.corrections, note=payload.note)
+
+
+@app.post("/v1/ai/reports/{report_id}/correct")
+def correct_ai_report(report_id: str, payload: ReportReviewIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"conductor", "mechanic", "fleet_manager", "finance", "auditor", "admin"})
+    return store.review_report(report_id, action="correct", reviewer=user, corrections=payload.corrections, note=payload.note)
+
+
+@app.post("/v1/ai/reports/{report_id}/approve-final")
+def approve_ai_report(report_id: str, payload: ReportReviewIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"mechanic", "fleet_manager", "finance", "auditor", "admin"})
+    return store.review_report(report_id, action="approve_final", reviewer=user, corrections=payload.corrections, note=payload.note)
+
+
+@app.post("/v1/maintenance/work-orders/{work_order_id}/schedule")
+def schedule_work_order(work_order_id: str, request: Request) -> dict[str, Any]:
+    user = require_role(request, MAINTENANCE_ROLES)
+    # `approve` + `schedule` are separate transitions; caller can call both.
+    return store.transition_work_order(work_order_id, action="schedule", actor=user)
+
+
+# ---------- static separate applications ----------
+
+for app_name, mount_path in [("customer", "/customer"), ("conductor", "/conductor"), ("maintenance", "/maintenance"), ("admin", "/admin")]:
+    directory = APP_ROOT / "apps" / app_name
+    directory.mkdir(parents=True, exist_ok=True)
+    app.mount(mount_path, StaticFiles(directory=directory, html=True), name=app_name)

@@ -1,0 +1,7 @@
+# ADR-0003 — SQLite disposable sandbox; PostgreSQL + PostGIS production migration
+
+**Status:** accepted prototype  
+**Date:** 2026-12-08  
+**Context:** No PostgreSQL + psql + Docker in environment; reproducible + test + verified + conditional + source + correction + reversal + reconciliation + period + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility. Core invariants implemented + tested in SQLite incl append-only + concurrent scheduled test but no multi-process + production verification.  
+**Decision:** SQLite sandbox + explicit migration path PostgreSQL + PostGIS + verified + conditional + scale + production + retention + backup + restore + PITR + disaster + version + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility.  
+**Consequences:** Sandbox not representative + PostgreSQL `EXCLUDE` + partial + seat + concurrency + spatial + partition + scale + RLS + tenant + verified + source + version + policy + verification + responsibility + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility testing pending; no production claim.

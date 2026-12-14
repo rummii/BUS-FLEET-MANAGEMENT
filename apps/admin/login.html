@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Admin Login · Bus Fleet</title><link rel="stylesheet" href="styles.css"></head><body>
+<div class="login-page">
+  <div class="login-card">
+    <div class="login-header">
+      <h1>Admin Login</h1>
+      <p>Bus Fleet Audit Dashboard</p>
+    </div>
+    <form id="login-form">
+      <label>Username <input id="username" type="text" required placeholder="admin"></label>
+      <label>Password <input id="password" type="password" required placeholder="••••••••"></label>
+      <button type="submit">Sign In</button>
+    </form>
+    <div id="login-error" class="error-msg" style="display:none"></div>
+    <div class="login-footer">
+      <p>Sandbox environment &mdash; test credentials only</p>
+    </div>
+  </div>
+</div>
+<script>
+document.getElementById('login-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const username = document.getElementById('username').value.trim();
+  const password = document.getElementById('password').value.trim();
+  const errorEl = document.getElementById('login-error');
+
+  try {
+    // Sandbox auth: validate against backend health + store session
+    const health = await fetch('/health');
+    if (!health.ok) throw new Error('Backend not reachable');
+
+    // Store session
+    sessionStorage.setItem('admin_auth', 'true');
+    sessionStorage.setItem('admin_user', username);
+    sessionStorage.setItem('admin_role', 'admin');
+    sessionStorage.setItem('admin_actor', 'admin-' + username.toLowerCase().replace(/\s+/g, '-'));
+
+    window.location.href = 'index.html';
+  } catch (err) {
+    errorEl.textContent = err.message || 'Login failed';
+    errorEl.style.display = 'block';
+  }
+});
+</script>
+<style>
+.login-page{display:flex;align-items:center;justify-content:center;min-height:100vh;background:#f5f7fb;padding:2rem}
+.login-card{background:white;border:1px solid #d7deea;border-radius:12px;padding:2.5rem;max-width:380px;width:100%;box-shadow:0 4px 12px rgba(23,92,211,0.1)}
+.login-header{text-align:center;margin-bottom:1.5rem}
+.login-header h1{margin:0 0 .25rem;font-size:1.5rem;color:#172033}
+.login-header p{margin:0;color:#475467;font-size:.9rem}
+.login-card label{display:block;margin:.75rem 0 .25rem;font-weight:600;font-size:.9rem}
+.login-card input{width:100%;padding:.6rem;border:1px solid #8794aa;border-radius:6px;box-sizing:border-box;font-size:1rem}
+.login-card button{width:100%;padding:.7rem;margin-top:1.5rem;background:#175cd3;color:white;border:none;border-radius:6px;font-size:1rem;cursor:pointer}
+.login-card button:hover{background:#1550b8}
+.error-msg{color:#b00020;font-size:.875rem;margin-top:1rem}
+.login-footer{margin-top:1.5rem;text-align:center;font-size:.8rem;color:#475467}
+</style>
+</body></html>

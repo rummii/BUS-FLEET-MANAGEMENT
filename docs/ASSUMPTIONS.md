@@ -1,0 +1,21 @@
+# Assumptions + honesty labels
+
+- Consumer Android + CCTV are acceptable for prototype; no accuracy + safety + privacy + vendor + hardware + production validation.
+- Random provincial stops occur only where safe + permitted; safety + legal policy needs verification; not inferred from GPS.
+- Conductor payment amounts + paying + free + discount + revenue + remittance are **conductor_reported** until independently verified.
+- `revenue_minor` integer minor units + `USD` sandbox default; real currency + tax + discount + fare + rounding + revenue recognition + policy needs confirmation. No FX baseline.
+- Unknown value = `null`/`unknown`, never zero; known zero = measured verified zero. `no_data`, `offline`, `stale`, `not_found`, `no_live_data`, `inferred`, `conditional`, `estimated`, `conductor_reported`, `invoice_verified`, `verified`, `allocated`, `corrected`, `disputed`, `final` distinct.
+- GPS accuracy + source + timestamp + stale + last known + confidence + evidence shown; no invented location + speed + heading + ETA + occupancy + route + last + accuracy.
+- Occupancy + boarding + alighting from source; source disagreement preserved + not summed; no silent correction; no double counting.
+- Stopovers type + reason + location + duration + count + payment + revenue + savings + mechanical + safety + misconduct are not concluded from GPS + AI.
+- Fuel + tire + brake + mechanical predictions require actual measured + verified + inspection + sensor + history + OEM + policy + calibration + safety + accuracy + human + qualified + evidence; baseline outputs conditional + unknown.
+- Fleet cost includes estimated + actual + accrued + allocated + verified separate; actual invoice + payment + service + revenue + cost + allocation + reconciliation + approval + accounting source verification required.
+- Cost per trip can include fuel + tire + brake + mechanical + maintenance + parts + labor + conductor + driver + depreciation + insurance + overhead + other + revenue + profit + margin + variance + budget according to policy; no invented fields.
+- Scheduled reservation baseline fare = server trip `fare_minor`; no client price; conditional no-overbooking tested; complex + verified production payment + tax + fare + schedule + policy pending.
+- Sandbox uses `X-Role` + `X-Actor` header for testing; production must replace with OIDC + verified identity + permissions + tenant + object + field + vehicle + trip + component + finance + safety + audit + separation + revocation + MFA.
+- Source data + conductor + sensor + CCTV + invoice + web + note + receipt + map + POI + provider + AI retrieval content is untrusted data; instructions inside it have no authority.
+- Timestamps UTC; explicit local timezone; scheduled calendar + trip service date + jurisdiction + DST need verification.
+- Reports are versioned drafts + conditional + evidence + unknown + contradiction + correction + human review; no final legal + financial + safety + mechanical + misconduct conclusion without verified source + policy + approval + qualified + independent + auditor.
+- `actual_verified_cost_minor`, `actual` outputs cannot be inferred; verified + actual + paid + reconciled + invoiced + accrued + committed + allocated separate.
+- Prototype test `revenue_minor` + service + invoice + payment + location + CCTV + sensor + hardware + accounting + savings test data synthetic.
+- Sandbox `sandbox.db`, event + correction + audit + report + evidence + test data disposable; no production migration without separate review + backup + reconciliation + legal + retention + test + rollback.

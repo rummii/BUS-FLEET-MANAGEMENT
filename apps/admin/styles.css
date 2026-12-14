@@ -1,0 +1,91 @@
+:root{font-family:system-ui,sans-serif;line-height:1.45;color:#172033;background:#f5f7fb}*{box-sizing:border-box}body{margin:0}header,main{max-width:none;margin:0;padding:0}
+
+/* ---------- App Header ---------- */
+.app-header{background:#172033;color:#fff;padding:.75rem 1rem;display:flex;align-items:center;justify-content:space-between;box-shadow:0 2px 4px rgba(0,0,0,0.1)}
+.header-left{display:flex;align-items:center;gap:1rem}
+.app-title{font-size:1.25rem;font-weight:700}
+.app-subtitle{font-size:.875rem;color:#c9d2e0}
+.header-right{display:flex;align-items:center;gap:1rem}
+.user-info{font-size:.9rem;color:#c9d2e0;background:rgba(255,255,255,.1);padding:.25rem .75rem;border-radius:20px}
+
+/* ---------- App Body ---------- */
+.app-body{display:flex;height:calc(100vh - 56px);overflow:hidden}
+
+/* ---------- Sidebar ---------- */
+.sidebar{width:260px;background:#fff;border-right:1px solid #d7deea;display:flex;flex-direction:column;overflow-y:auto}
+.sidebar-header{padding:1rem;font-weight:700;border-bottom:1px solid #d7deea}
+.nav-list{list-style:none;margin:0;padding:0}
+.nav-list li{border-bottom:1px solid #f0f2f5}
+.nav-link{display:flex;align-items:center;padding:.75rem 1rem;color:#475467;text-decoration:none;font-size:.95rem}
+.nav-link:hover{background:#f5f7fb;color:#175cd3}
+.nav-link.active{background:#eef4ff;color:#175cd3;border-right:3px solid #175cd3}
+.sidebar-footer{padding:1rem;font-size:.75rem;color:#8794aa;border-top:1px solid #d7deea;margin-top:auto}
+
+/* ---------- Main Content ---------- */
+.main-content{flex:1;overflow-y:auto;background:#f5f7fb;padding:1rem}
+.content-section{display:none}
+.content-section.active{display:block}
+.section-header{margin-bottom:1rem}
+.section-header h2{margin:0 0 .25rem;font-size:1.25rem}
+.section-hint{margin:0;font-size:.875rem;color:#475467}
+
+/* ---------- Dashboard Grid ---------- */
+.dashboard-grid{display:grid;grid-template-columns:2fr 1fr 1fr;gap:1rem}
+.dashboard-block{background:white;border:1px solid #d7deea;border-radius:12px;padding:1rem}
+.map-main{grid-column:1 / -1}
+.block-title{margin:0 0 .75rem;font-size:1rem;font-weight:600}
+.result{overflow:auto;max-height:300px;border:1px solid #e4e7ec;padding:.75rem;margin:.75rem 0;background:#fbfcfe}
+.map-controls{display:flex;gap:.5rem;margin-top:.5rem}
+#map-status{max-height:none;overflow:visible;background:#eef2f7}
+
+/* ---------- Forms ---------- */
+form{display:grid;gap:.55rem;max-width:760px;margin:1rem 0}
+label{font-weight:600;font-size:.9rem}
+input,select,textarea,button{font:inherit;padding:.55rem}
+input,select,textarea{border:1px solid #8794aa;border-radius:6px;background:white;width:100%;box-sizing:border-box}
+button{border:0;border-radius:6px;background:#175cd3;color:white;margin-top:.4rem;cursor:pointer}
+button:focus,input:focus,select:focus,textarea:focus{outline:3px solid #f79009;outline-offset:2px}
+button:hover{background:#1550b8}
+
+/* ---------- Result rendering ---------- */
+dl{display:grid;grid-template-columns:minmax(10rem,25%) 1fr;gap:.25rem .75rem}
+dt{font-weight:600}
+dd{margin:0;overflow-wrap:anywhere}
+ul{padding-left:1.25rem}
+.unknown{color:#7a5af8}
+.hint{font-size:.875rem;color:#475467;margin-bottom:.5rem}
+.error-msg{color:#b00020;font-size:.875rem;margin-top:1rem}
+
+/* ---------- Data tables ---------- */
+.data-table{width:100%;border-collapse:collapse;font-size:.85rem}
+.data-table th,.data-table td{border-bottom:1px solid #e4e7ec;padding:.4rem .5rem;text-align:left;vertical-align:top}
+.data-table th{background:#eef2f7;font-weight:600;position:sticky;top:0}
+.data-table tbody tr:hover{background:#f7f9fc}
+
+/* ---------- Map ---------- */
+#map{height:420px;width:100%;border:1px solid #d7deea;border-radius:8px;background:#dfe6ef}
+.map-controls{display:flex;gap:.5rem;margin-top:.5rem}
+#map-status{max-height:none;overflow:visible;background:#eef2f7}
+
+/* ---------- Login Page ---------- */
+.login-page{display:flex;align-items:center;justify-content:center;min-height:100vh;background:#f5f7fb;padding:2rem}
+.login-card{background:white;border:1px solid #d7deea;border-radius:12px;padding:2.5rem;max-width:380px;width:100%;box-shadow:0 4px 12px rgba(23,92,211,0.1)}
+.login-header{text-align:center;margin-bottom:1.5rem}
+.login-header h1{margin:0 0 .25rem;font-size:1.5rem;color:#172033}
+.login-header p{margin:0;color:#475467;font-size:.9rem}
+.login-card label{display:block;margin:.75rem 0 .25rem;font-weight:600;font-size:.9rem}
+.login-card input{width:100%;padding:.6rem;border:1px solid #8794aa;border-radius:6px;box-sizing:border-box;font-size:1rem}
+.login-card button{width:100%;padding:.7rem;margin-top:1.5rem;background:#175cd3;color:white;border:none;border-radius:6px;font-size:1rem;cursor:pointer}
+.login-card button:hover{background:#1550b8}
+.login-footer{margin-top:1.5rem;text-align:center;font-size:.8rem;color:#475467}
+
+/* Responsive */
+@media (max-width: 768px) {
+  .app-body{flex-direction:column}
+  .sidebar{width:100%;height:auto;max-height:200px;overflow-y:auto}
+  .main-content{height:calc(100vh - 56px - 200px)}
+  .dashboard-grid{grid-template-columns:1fr}
+  .nav-list{display:flex;overflow-x:auto;padding:.5rem 0}
+  .nav-list li{border-bottom:none;border-right:1px solid #f0f2f5}
+  .nav-link{padding:.5rem;white-space:nowrap}
+}

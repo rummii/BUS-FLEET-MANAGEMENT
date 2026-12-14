@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Customer · Book Bus Tickets Online · Sandbox</title>
+  <meta name="description" content="Sandbox bus ticket booking prototype with schedule search, seat selection, passenger details, sandbox payment, QR ticket, and booking management.">
+  <meta property="og:title" content="Customer · Book Bus Tickets Online · Sandbox">
+  <meta property="og:description" content="Sandbox prototype for schedules, fares, routes, seats, passenger details, payment, QR tickets, and booking management.">
+  <meta property="og:image" content="og-image.svg">
+  <meta property="og:type" content="website">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600&amp;display=swap">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip-to-content" href="#main">Skip to content</a>
+<header class="site-header">
+  <a class="brand" href="/customer/" aria-label="Bus Fleet customer home">
+    <img src="favicon.svg" alt="" width="32" height="32">
+    <span>Bus Fleet</span>
+  </a>
+  <nav class="site-nav" aria-label="Primary">
+    <ul>
+      <li><a href="/customer/" aria-current="page">Book trip</a></li>
+      <li><a href="#booking-management">Manage</a></li>
+      <li><a href="#booking" class="nav-primary">Rebook trip</a></li>
+      <li><a href="#booking-management">Retrieve booking</a></li>
+    </ul>
+  </nav>
+</header>
+
+<main id="main">
+  <section id="booking" class="booking-page" aria-labelledby="booking-heading">
+    <nav class="booking-steps" aria-label="Booking progress" id="booking-steps">
+      <ol>
+        <li data-step="trip" aria-current="step">Select trip</li>
+        <li data-step="passenger">Passenger details</li>
+        <li data-step="payment">Payment</li>
+      </ol>
+    </nav>
+
+    <div class="hero booking-hero">
+      <h1 id="booking-heading" class="heading-1">
+        <span>Travel easy</span>
+        <span>Book bus tickets online</span>
+      </h1>
+      <p class="body-3 hero-subtitle">Check schedules, fares, routes, and conditional scheduled trips with clear trip, seat, passenger, and payment details.</p>
+      <p class="caption-2 proof">Sandbox prototype · synthetic trips · server checked reservation rules</p>
+    </div>
+
+    <form id="booking-search-form" class="booking-search" role="search" aria-label="Search scheduled trips">
+      <div class="field field-origin">
+        <label for="booking-origin" class="caption-3">From</label>
+        <div class="input-with-action">
+          <input id="booking-origin" name="origin" type="text" required autocomplete="off" value="EDSA Cubao">
+          <button type="button" id="switch-location" class="icon-button" aria-label="Switch origin and destination" title="Switch location">
+            <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M7 7h11m0 0-3-3m3 3-3 3M17 17H6m0 0 3-3m-3 3 3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="field field-destination">
+        <label for="booking-destination" class="caption-3">To</label>
+        <input id="booking-destination" name="destination" type="text" autocomplete="off">
+      </div>
+      <div class="field field-date">
+        <label for="booking-date" class="caption-3">Trip date</label>
+        <input id="booking-date" name="date" type="date" required>
+      </div>
+      <div class="search-actions">
+        <button type="submit" id="search-trips" class="button-md">Search trips</button>
+        <button type="button" id="add-filter" class="button-md button-secondary" aria-expanded="false" aria-controls="booking-filters">Add filter</button>
+      </div>
+      <div id="booking-filters" class="booking-filters" hidden>
+        <label class="check-label" for="hide-fully-booked"><input id="hide-fully-booked" type="checkbox"> <span>Hide fully booked trips</span></label>
+      </div>
+      <p class="form-error" id="booking-error" role="alert" hidden></p>
+    </form>
+
+    <div id="booking-message" class="booking-message" role="status" aria-live="polite"></div>
+    <div id="booking-date-rail" class="date-rail" aria-label="Trip dates"></div>
+    <div id="trip-results" class="trip-results" aria-live="polite"></div>
+    <div id="booking-flow" class="booking-flow" aria-live="polite"></div>
+  </section>
+
+  <section id="tracking" class="tracking-panel" aria-labelledby="tracking-heading">
+    <h2 id="tracking-heading" class="heading-4">Find a bus by number</h2>
+    <form id="tracking-form" class="tracking-form">
+      <label for="bus-number" class="caption-3">Bus number, fleet number, or registration alias</label>
+      <input id="bus-number" name="bus-number" required autocomplete="off">
+      <button type="submit" class="button-md">Find live location</button>
+    </form>
+    <div id="tracking-status" role="status" aria-live="polite"></div>
+    <div id="tracking-result" class="result"></div>
+    <p class="note body-6">No location is invented. No data, offline, stale, not found, accuracy, source, and last updated time remain visible. Coordinates and a non map list are available.</p>
+  </section>
+
+  <section id="booking-management" class="booking-management" aria-labelledby="booking-management-heading">
+    <h2 id="booking-management-heading" class="heading-4">Booking management</h2>
+    <div class="retrieve-booking">
+      <label for="retrieve-reservation-id" class="caption-3">Reservation ID</label>
+      <input id="retrieve-reservation-id" type="text">
+      <button id="retrieve-booking" type="button" class="button-md button-secondary">Retrieve booking</button>
+    </div>
+    <div class="booking-toolbar">
+      <button id="load-bookings" type="button" class="button-md button-secondary">Load bookings</button>
+      <label class="check-label" for="cancel-reason">Cancellation reason <input id="cancel-reason" value="customer request"></label>
+    </div>
+    <div id="bookings" class="result"></div>
+    <div id="booking-action-status" class="booking-message" role="status" aria-live="polite"></div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <p><img src="favicon.svg" alt="" width="24" height="24"> Bus Fleet Sandbox</p>
+  <nav aria-label="Footer">
+    <a href="privacy.html">Privacy policies</a>
+    <a href="terms.html">Terms and conditions</a>
+    <a href="cookie.html">Cookie policies</a>
+    <a href="/conductor/">Conductor</a>
+    <a href="/maintenance/">Maintenance</a>
+    <a href="/admin/">Operator</a>
+  </nav>
+  <p class="caption-4">Bus Fleet Sandbox © 2026 · Synthetic test data · Not a production booking service</p>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>

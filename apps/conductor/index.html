@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conductor · Onboard App</title><link rel="stylesheet" href="styles.css"></head><body>
+<header><h1>Conductor Onboard</h1><p>Minimal input. GPS, stopovers, checkpoints, and revenue run automatically in the background. Audit happens with admin.</p></header>
+<main>
+
+<section aria-labelledby="trip-status"><h2 id="trip-status">Trip Status</h2>
+<p class="hint">Active trip is detected automatically when the bus departs the depot geofence. No manual trip start needed.</p>
+<div id="trip-status-output" class="result"></div>
+<button id="refresh-trip" type="button">Refresh Trip Status</button>
+</section>
+
+<section aria-labelledby="stopover-type"><h2 id="stopover-type">Stopover Type — Confirm When Prompted</h2>
+<p class="hint">When the bus stops for 5+ minutes, GPS auto-detects the stopover. Confirm the type below. All other data (time, location, duration) is automatic.</p>
+<div id="stopover-alert" class="result" style="display:none"></div>
+<form id="stopover-type-form">
+  <label>Pending Stopover
+    <select id="so-stopover-id" required>
+      <option value="">Loading pending stopovers...</option>
+    </select>
+  </label>
+  <label>Stopover type
+    <select id="so-stopover-type" required>
+      <option value="">Select type</option>
+      <option>possible_passenger_stop</option>
+      <option>passenger_stop_confirmed</option>
+      <option>traffic_congestion</option>
+      <option>traffic_signal</option>
+      <option>accident</option>
+      <option>roadblock</option>
+      <option>conductor_break</option>
+      <option>route_terminal</option>
+      <option>off_route</option>
+    </select>
+  </label>
+  <label>Note (optional) <input id="so-note"></label>
+  <button type="submit">Confirm Stopover Type</button>
+</form>
+<div id="stopover-type-output" class="result"></div>
+<div id="pending-stopovers" class="result"></div>
+<button id="refresh-stopovers" type="button">Refresh Pending Stopovers</button>
+</section>
+
+<section aria-labelledby="checkpoint-heading"><h2 id="checkpoint-heading">Checkpoint — Total Onboard</h2>
+<p class="hint">Checkpoints pop up randomly 3–4 times during the trip. Enter only the total number of passengers currently onboard. Everything else (time, location, GPS accuracy) is automatic.</p>
+<div id="checkpoint-alert" class="result" style="display:none"></div>
+<form id="checkpoint-form">
+  <label>Pending Checkpoint
+    <select id="cp-schedule-id" required>
+      <option value="">Loading pending checkpoints...</option>
+    </select>
+  </label>
+  <label>Total onboard <input id="cp-total-onboard" type="number" min="0" required></label>
+  <button type="submit">Submit Total Onboard</button>
+</form>
+<div id="checkpoint-output" class="result"></div>
+<div id="pending-checkpoints" class="result"></div>
+<button id="refresh-checkpoints" type="button">Refresh Pending Checkpoints</button>
+</section>
+
+<section aria-labelledby="ticket-issuance-heading"><h2 id="ticket-issuance-heading">Issue Walk-On Ticket</h2>
+<p class="hint">Issue an anonymous QR boarding ticket when a walk-on passenger boards. Contains randomized ticket ID + version + signature only — no PII, no payment secrets.</p>
+<form id="ticket-issuance-form">
+  <label>Boarding location (optional) <input id="ti-location"></label>
+  <label>Expires in minutes <input id="ti-expires" type="number" min="1" value="60"></label>
+  <button type="submit">Issue Ticket QR</button>
+</form>
+<div id="ticket-issuance-output" class="result"></div>
+<div id="ticket-qr-canvas"></div>
+<button id="print-ticket-btn" type="button" style="display:none">Print Ticket QR</button>
+<div id="issued-tickets" class="result"></div>
+<button id="refresh-tickets" type="button">Refresh Issued Tickets</button>
+</section>
+
+</main>
+<script src="app.js"></script>
+</body></html>

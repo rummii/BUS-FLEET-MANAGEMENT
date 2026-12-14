@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Admin · Bus Fleet Audit Dashboard</title><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" /></head><body>
+
+<!-- Auth guard: redirect to login if not authenticated -->
+<script>
+if (!sessionStorage.getItem('admin_auth')) {
+  window.location.href = 'login.html';
+}
+</script>
+
+<header class="app-header">
+  <div class="header-left">
+    <span class="app-title">Admin Dashboard</span>
+    <span class="app-subtitle">Bus Fleet &middot; Audit &amp; Reconciliation</span>
+  </div>
+  <div class="header-right">
+    <span class="user-info" id="user-display"></span>
+    <button id="logout-btn" type="button">Logout</button>
+  </div>
+</header>
+
+<div class="app-body">
+  <!-- Left navigation pane -->
+  <nav class="sidebar">
+    <div class="sidebar-header">Menu</div>
+    <ul class="nav-list">
+      <li><a href="#section-dashboard" class="nav-link active" data-section="section-dashboard">Dashboard</a></li>
+      <li><a href="#section-geofence" class="nav-link" data-section="section-geofence">Vehicle Geofence</a></li>
+      <li><a href="#section-trips" class="nav-link" data-section="section-trips">Active Trips</a></li>
+      <li><a href="#section-trip-detail" class="nav-link" data-section="section-trip-detail">Trip Detail</a></li>
+      <li><a href="#section-cash-handover" class="nav-link" data-section="section-cash-handover">Cash Handover</a></li>
+      <li><a href="#section-close-trip" class="nav-link" data-section="section-close-trip">Close Trip</a></li>
+      <li><a href="#section-daily-submission" class="nav-link" data-section="section-daily-submission">Daily Submission</a></li>
+      <li><a href="#section-offline-sync" class="nav-link" data-section="section-offline-sync">Offline Sync</a></li>
+      <li><a href="#section-ai-report" class="nav-link" data-section="section-ai-report">AI Report</a></li>
+    </ul>
+    <div class="sidebar-footer">
+      <small>Sandbox v0.1.0</small>
+    </div>
+  </nav>
+
+  <!-- Main content area -->
+  <main class="main-content">
+    <!-- Section: Dashboard (default, map on top) -->
+    <section id="section-dashboard" class="content-section active">
+      <div class="dashboard-grid">
+        <!-- Map as main window on top -->
+        <div class="dashboard-block map-main">
+          <h3 class="block-title">Live Fleet Map</h3>
+          <div id="map"></div>
+          <div class="map-controls">
+            <button id="refresh-map" type="button">Refresh Map</button>
+            <button id="map-ws-toggle" type="button">Enable Live Updates</button>
+          </div>
+          <div id="map-status" class="result"></div>
+        </div>
+
+        <!-- Monitoring blocks below map -->
+        <div class="dashboard-block trip-status">
+          <h3 class="block-title">Active Trips</h3>
+          <button id="refresh-trips-dash" type="button">Refresh</button>
+          <div id="trips-dash" class="result"></div>
+        </div>
+
+        <div class="dashboard-block revenue-summary">
+          <h3 class="block-title">Revenue &amp; Remittance</h3>
+          <button id="refresh-revenue-dash" type="button">Refresh</button>
+          <div id="revenue-dash" class="result"></div>
+        </div>
+
+        <div class="dashboard-block alerts">
+          <h3 class="block-title">Exceptions &amp; Alerts</h3>
+          <button id="refresh-alerts-dash" type="button">Refresh</button>
+          <div id="alerts-dash" class="result"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section: Geofence -->
+    <section id="section-geofence" class="content-section">
+      <div class="section-header"><h2>Vehicle Geofence (Depot Boundary)</h2><p class="section-hint">Set the depot geofence per vehicle. The fixed device auto-detects trip start when the bus departs this geofence.</p></div>
+      <form id="geofence-form">
+        <label>Vehicle ID <input id="gf-vehicle-id" required></label>
+        <label>Depot Latitude <input id="gf-lat" type="number" step="any" required value="14.5547"></label>
+        <label>Depot Longitude <input id="gf-lon" type="number" step="any" required value="121.0244"></label>
+        <label>Radius meters <input id="gf-radius" type="number" min="50" value="500"></label>
+        <label>Geofence name <input id="gf-name" value="depot"></label>
+        <button type="submit">Set / Update Geofence</button>
+      </form>
+      <div id="geofence-output" class="result"></div>
+      <button id="refresh-geofences" type="button">Refresh Geofences</button>
+      <div id="geofence-list" class="result"></div>
+    </section>
+
+    <!-- Section: Active Trips -->
+    <section id="section-trips" class="content-section">
+      <div class="section-header"><h2>Active Trips</h2><p class="section-hint">Trips auto-start when the fixed device detects geofence departure.</p></div>
+      <button id="refresh-trips" type="button">Refresh Trips</button>
+      <div id="trips-list" class="result"></div>
+    </section>
+
+    <!-- Section: Trip Detail (review only) -->
+    <section id="section-trip-detail" class="content-section">
+      <div class="section-header"><h2>Trip Detail — Review</h2><p class="section-hint">Review trip state, APC counts, and cash handovers. Closing and handover approval have their own sections.</p></div>
+      <form id="trip-detail-form">
+        <label>Trip ID <input id="td-trip-id" required></label>
+        <button type="button" id="load-trip-detail">Load Trip Detail</button>
+      </form>
+      <div id="trip-detail-output" class="result"></div>
+      <h3>APC Counts (CCTV / Third-Party Sensors)</h3>
+      <div id="apc-counts" class="result"></div>
+      <h3>Cash Handovers on File</h3>
+      <div id="cash-handovers" class="result"></div>
+    </section>
+
+    <!-- Section: Cash Handover -->
+    <section id="section-cash-handover" class="content-section">
+      <div class="section-header"><h2>Cash Handover — Conductor &rarr; Admin</h2><p class="section-hint">Record the agreed cash amount handed over by the conductor. Conductor-collected cash stays pending reconciliation until accounting verifies it.</p></div>
+      <form id="cash-handover-approve-form">
+        <label>Trip ID <input id="ch-trip-id" required></label>
+        <label>Collected by Conductor (minor units) <input id="ch-collected" type="number" min="0" required></label>
+        <label>Agreed by Admin (minor units) <input id="ch-agreed" type="number" min="0"></label>
+        <label>Handover / Receipt Reference <input id="ch-handover-id"></label>
+        <label>Admin ID <input id="ch-admin-id" value="admin-1"></label>
+        <label>Notes <input id="ch-notes"></label>
+        <button type="submit">Record Cash Handover</button>
+      </form>
+      <button id="refresh-cash-handovers" type="button">Load Handovers for Trip</button>
+      <div id="cash-handover-approve-output" class="result"></div>
+    </section>
+
+    <!-- Section: Close Trip -->
+    <section id="section-close-trip" class="content-section">
+      <div class="section-header"><h2>Close Trip (Admin / Auditor Only)</h2><p class="section-hint">Close a trip only after: APC counts reviewed, cash handover agreed, and all stopovers reconciled.</p></div>
+      <form id="close-trip-form">
+        <label>Trip ID <input id="ct-trip-id" required></label>
+        <label>Closing Reason <input id="ct-reason" required value="Trip completed and verified"></label>
+        <label>Final Revenue (minor units) <input id="ct-revenue" type="number" min="0"></label>
+        <label>Final Occupancy End <input id="ct-occupancy" type="number" min="0"></label>
+        <label>Approval Notes <input id="ct-notes"></label>
+        <button type="submit">Close Trip</button>
+      </form>
+      <div id="close-trip-output" class="result"></div>
+    </section>
+
+    <!-- Section: Daily Submission -->
+    <section id="section-daily-submission" class="content-section">
+      <div class="section-header"><h2>Daily Submission to Accounting</h2><p class="section-hint">Submit the day's cash flow to the accounting department after all trips are closed and reconciled.</p></div>
+      <form id="daily-submission-form">
+        <label>Submission Date <input id="ds-date" required></label>
+        <label>Total Cash (minor units) <input id="ds-cash" type="number" min="0" required></label>
+        <label>Total Trips <input id="ds-trips" type="number" min="0" required></label>
+        <label>Total Variance (minor units) <input id="ds-variance" type="number" min="0"></label>
+        <label>Accounting Period <input id="ds-period" value="2026-12"></label>
+        <label>Admin ID <input id="ds-admin" value="admin-1"></label>
+        <button type="submit">Submit to Accounting</button>
+      </form>
+      <div id="daily-submission-output" class="result"></div>
+    </section>
+
+    <!-- Section: Offline Sync -->
+    <section id="section-offline-sync" class="content-section">
+      <div class="section-header"><h2>Offline Event Sync</h2><p class="section-hint">Events are automatically queued when offline and synced when coverage returns. No human intervention required.</p></div>
+      <button id="refresh-offline" type="button">Refresh Unsynced Events</button>
+      <div id="offline-list" class="result"></div>
+    </section>
+
+    <!-- Section: AI Report -->
+    <section id="section-ai-report" class="content-section">
+      <div class="section-header"><h2>AI Trip Report (Assistive Draft)</h2><p class="section-hint">AI draft only — human review required. AI cannot verify, approve, or certify revenue.</p></div>
+      <form id="ai-report-form">
+        <label>Trip ID <input id="ai-trip-id" required></label>
+        <button type="button" id="load-ai-report">Generate AI Report</button>
+      </form>
+      <div id="ai-report-output" class="result"></div>
+    </section>
+  </main>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="app.js"></script>
+</body></html>

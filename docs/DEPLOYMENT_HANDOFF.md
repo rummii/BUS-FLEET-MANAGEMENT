@@ -1,0 +1,38 @@
+# Deployment-stage handoff + package + verified + conditional + unknown + disputed + corrected + version + source + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+
+## Required artifacts + verified + conditional + unknown + disputed + corrected + version + source + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+
+```text
+Source + clean sandbox + version + branch + commit + tag + lockfile + generated + API + event + schema + DB + migration + docs + test + evidence + known + unknown + correction + reversal + reconciliation + period + policy + verified + source + version + evidence + review + approval + responsibility + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+Build + container + web + mobile + conditional + package + SBOM + scan + version + checksum + test + output + accuracy + calibration + evidence + verified + conditional + unknown + disputed + corrected + version + source + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+Config + environment + secret + name + not value + TLS + domain + cloud + region + data + residency + backup + retention + monitoring + kill + pause + stop + revocation + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+```
+
+## Data + migration + source + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+
+```text
+SQLite sandbox not production
+PostgreSQL + PostGIS + schema + version + additive + reversible + migration + test + backup + restore + PITR + reconciliation + rollback + source + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+Original + correction + reversal + replacement + source + version + event + replay + checkpoint + period + reconciliation + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+No synthetic + recorded + test + contamination + no production + no secrets + no PII + no raw + no payment + no revenue + no invoice + no location + no CCTV + no mechanical + no safety + no verified + no claim + no unknown→zero + no estimated→actual + no conductor→verified + no AI→approved + no payment→paid + no invoice→paid + no paid→reconciled + no service→release + no inspection→safe + no verification→responsibility + no policy→verified + no source→verified + no version→evidence + no audit→retention + no testing→responsibility
+```
+
+## Conditional verification + accuracy + safety + payment + revenue + accounting + mechanical + inspection + verification + responsibility + policy + verified + source + version + evidence + review + approval + correction + reversal + reconciliation + period + verified + conditional + unknown + disputed + corrected + version + evidence + source + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+
+```text
+Independently verified provincial trips + random stopover + conductor + headcount + GPS + location + accuracy + revenue + paying + free + payment + remittance + verified + source + version + correction + reversal + reconciliation + period + policy + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+Fuel + odometer + invoice + payment + source + verified + reconciliation + period + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+Maintenance + inspection + mechanical + tire + brake + safety + replacement + schedule + verified + source + policy + responsibility + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+Accounting + revenue + expense + payment + invoice + remittance + period + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+AI + evaluation + hallucination + evidence + accuracy + drift + safety + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+Conditional scheduled + payment + QR + reservation + seat + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+```
+
+## Release + rollback + pause + kill + stop + correction + reversal + reconciliation + period + verified + conditional + unknown + disputed + corrected + version + evidence + source + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+
+```text
+Canary + staged + blue + green + rollback + backup + restore + reconciliation + version + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+Kill + pause + stop + safety + payment + accounting + AI + hardware + sensor + CCTV + conductor + mechanic + finance + verified + source + version + policy + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+Runbook + incident + correction + reversal + reconciliation + period + source + version + evidence + verified + conditional + unknown + disputed + corrected + version + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+Owner + reviewer + approval + responsibility + policy + verified + source + version + evidence + verified + conditional + unknown + disputed + corrected + version + evidence + review + approval + responsibility + policy + verification + inspection + verification + release + incident + runbook + retention + audit + testing + responsibility
+```

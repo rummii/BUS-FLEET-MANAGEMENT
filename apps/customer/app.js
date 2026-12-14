@@ -1,0 +1,525 @@
+const API = '';
+const HEADERS = { 'Content-Type': 'application/json', 'X-Role': 'customer', 'X-Actor': 'customer-test' };
+
+let bookingStep = 'trip'; // trip | passenger | payment | confirmed
+let trips = [];
+let selectedTrip = null;
+let selectedSeat = null;
+let seatAvailability = null;
+let pickup = '';
+let dropoff = '';
+let reservation = null;
+let confirmation = null;
+let bookingLoading = false;
+let bookingError = '';
+let paymentReference = '';
+
+async function api(path, options = {}) {
+  const response = await fetch(API + path, { ...options, headers: { ...HEADERS, ...(options.headers || {}) } });
+  const body = await response.json().catch(() => ({ detail: response.statusText }));
+  if (!response.ok) throw new Error(typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail || body));
+  return body;
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>'"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[ch]));
+}
+
+function render(target, value) {
+  const element = document.getElementById(target);
+  if (value && typeof value === 'object') element.innerHTML = renderObject(value);
+  else element.textContent = value || '';
+}
+
+function renderObject(value) {
+  if (value === null || value === undefined) return '<p class="unknown">Unknown / no verified data; not zero</p>';
+  if (Array.isArray(value)) return value.length ? '<ul>' + value.map(item => '<li>' + renderObject(item) + '</li>').join('') + '</ul>' : '<p class="unknown">None recorded; unknown is not zero.</p>';
+  if (typeof value === 'object') return '<dl>' + Object.entries(value).map(([key, val]) => '<dt>' + escapeHtml(key) + '</dt><dd>' + renderObject(val) + '</dd>').join('') + '</dl>';
+  return '<span>' + escapeHtml(String(value)) + '</span>';
+}
+
+function money(minor, currency = 'USD') {
+  const amount = Number(minor || 0) / 100;
+  try { return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amount); }
+  catch { return (minor || 0) + ' minor units'; }
+}
+
+function formatTime(value) {
+  if (!value) return 'Unknown';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return escapeHtml(value);
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatShortDate(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString(undefined, { weekday: 'short', day: '2-digit', month: 'short' });
+}
+
+function localDateString(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function toInputDate(value) {
+  if (!value) return '';
+  const raw = String(value);
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? '' : localDateString(parsed);
+}
+
+function setBookingMessage(message, isError = false) {
+  const target = document.getElementById('booking-message');
+  target.textContent = message || '';
+  target.classList.toggle('error', Boolean(isError));
+}
+
+function setBookingError(message) {
+  const target = document.getElementById('booking-error');
+  target.textContent = message || '';
+  target.hidden = !message;
+}
+
+function renderBookingSteps(current) {
+  const currentOrder = ['trip', 'passenger', 'payment', 'confirmed'].indexOf(current);
+  const confirmed = current === 'confirmed';
+  document.querySelectorAll('#booking-steps [data-step]').forEach(item => {
+    const itemOrder = ['trip', 'passenger', 'payment'].indexOf(item.dataset.step);
+    item.classList.toggle('done', confirmed || itemOrder < currentOrder);
+    item.classList.toggle('active', !confirmed && itemOrder === currentOrder);
+    if (!confirmed && itemOrder === currentOrder) item.setAttribute('aria-current', 'step');
+    else item.removeAttribute('aria-current');
+  });
+}
+
+function renderTripResults() {
+  const target = document.getElementById('trip-results');
+  if (bookingLoading) {
+    target.innerHTML = '<div class="skeleton-list" aria-busy="true"><div class="skeleton trip-skeleton"></div><div class="skeleton trip-skeleton"></div></div>';
+    return;
+  }
+  if (bookingError) {
+    target.innerHTML = '<div class="inline-error" role="alert"><p class="title-4">Trip search failed</p><p class="body-5">' + escapeHtml(bookingError) + '</p><button type="button" class="button-md button-secondary" id="retry-search">Try search again</button></div>';
+    document.getElementById('retry-search').addEventListener('click', searchTrips);
+    return;
+  }
+  if (!trips.length) {
+    target.innerHTML = '<div class="empty-state"><p class="title-4">No trips found</p><p class="body-5">Check origin, destination, date, or hide fully booked filter. No trip or price has been invented.</p><button type="button" class="button-md button-secondary" id="reset-search">Reset search</button></div>';
+    document.getElementById('reset-search').addEventListener('click', () => { document.getElementById('booking-destination').value = ''; document.getElementById('hide-fully-booked').checked = false; searchTrips(); });
+    return;
+  }
+
+  target.innerHTML = trips.map(trip => renderTripCard(trip)).join('');
+  target.querySelectorAll('[data-show-seats]').forEach(button => {
+    button.addEventListener('click', () => showSeats(button.dataset.showSeats));
+  });
+}
+
+function renderTripCard(trip) {
+  const origin = trip.origin || 'Origin not recorded';
+  const destination = trip.destination || 'Destination not recorded';
+  const tripCode = trip.trip_code || trip.trip_id || 'Unknown';
+  const busType = trip.bus_type || 'Bus type not recorded';
+  const seatsLeft = trip.seats_left ?? (Array.isArray(trip.available_seats) ? trip.available_seats.length : 'Unknown');
+  const selected = selectedTrip?.trip_id === trip.trip_id;
+  const currency = trip.currency || 'USD';
+  return `
+    <article class="trip-card ${selected ? 'selected' : ''}">
+      <div class="trip-card-top">
+        <div class="trip-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24"><path d="M5 4h14v12H5zM5 9h14M8 16v3m8-3v3M8 12h.01M16 12h.01" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+        <div class="trip-time">
+          <p class="title-3 trip-departure">${formatTime(trip.scheduled_start)}</p>
+          <p class="caption-2 trip-date">${escapeHtml(formatShortDate(trip.scheduled_start))}</p>
+        </div>
+        <div class="trip-route">
+          <p class="body-4"><strong>${escapeHtml(origin)}</strong></p>
+          <p class="caption-2 route-arrow">to</p>
+          <p class="body-4"><strong>${escapeHtml(destination)}</strong></p>
+        </div>
+        <div class="trip-price">
+          <p class="caption-2">Fare per seat</p>
+          <p class="title-3">${money(trip.fare_minor, currency)}</p>
+        </div>
+      </div>
+      <div class="trip-meta">
+        <div><p class="caption-2">Bus type</p><p class="body-5">${escapeHtml(busType)}</p></div>
+        <div><p class="caption-2">Trip code</p><p class="body-5">${escapeHtml(tripCode)}</p></div>
+        <div><p class="caption-2">Operator</p><p class="body-5">${escapeHtml(trip.operator || 'Not recorded')}</p></div>
+        <div><p class="caption-2">Seats left</p><p class="body-5">${escapeHtml(seatsLeft)}</p></div>
+      </div>
+      ${trip.amenities?.length ? `<p class="caption-2 trip-amenities">Amenities · ${escapeHtml(trip.amenities.join(', '))}</p>` : ''}
+      <button type="button" class="button-md trip-action" data-show-seats="${escapeHtml(trip.trip_id)}">${selected ? 'Hide seats' : 'Show seats'}</button>
+      ${selected ? renderSeatSelection(trip) : ''}
+    </article>
+  `;
+}
+
+function renderSeatSelection(trip) {
+  const capacity = Number(seatAvailability?.capacity || trip.capacity || 0);
+  const available = new Set(seatAvailability?.available_seats || []);
+  const unavailable = new Set(seatAvailability?.unavailable_seats || []);
+  const seats = [];
+  for (let seat = 1; seat <= capacity; seat += 1) {
+    const reserved = unavailable.has(seat);
+    const selected = selectedSeat === seat;
+    seats.push(`<button type="button" class="seat ${selected ? 'selected' : reserved ? 'reserved' : 'available'}" data-seat="${seat}" ${reserved ? 'disabled' : ''} aria-pressed="${selected}" aria-label="Seat ${seat} ${reserved ? 'reserved' : selected ? 'selected' : 'available'}">${seat}</button>`);
+  }
+
+  const pickupOptions = [trip.origin || 'Origin'].map(value => `<option value="${escapeHtml(value)}" ${pickup === value ? 'selected' : ''}>${escapeHtml(value)}</option>`).join('');
+  const dropoffOptions = [trip.destination || 'Destination'].map(value => `<option value="${escapeHtml(value)}" ${dropoff === value ? 'selected' : ''}>${escapeHtml(value)}</option>`).join('');
+  const fare = trip.fare_minor || 0;
+  const currency = trip.currency || 'USD';
+  const total = selectedSeat ? fare : 0;
+
+  return `
+    <section class="seat-panel" aria-labelledby="seat-heading-${escapeHtml(trip.trip_id)}">
+      <h3 id="seat-heading-${escapeHtml(trip.trip_id)}" class="title-3">Select your seat</h3>
+      <div class="seat-map" role="group" aria-label="Seat map">${seats.join('') || '<p class="unknown">Seat layout not recorded</p>'}</div>
+      <ul class="seat-legend" aria-label="Legend">
+        <li><span class="seat available legend-dot"></span> Available</li>
+        <li><span class="seat selected legend-dot"></span> Selected</li>
+        <li><span class="seat reserved legend-dot"></span> Reserved</li>
+      </ul>
+      <p class="caption-2">Bus type · ${escapeHtml(trip.bus_type || 'Not recorded')}</p>
+      ${trip.amenities?.length ? `<p class="caption-2">Amenities · ${escapeHtml(trip.amenities.join(', '))}</p>` : ''}
+      <div class="seat-details">
+        <div><p class="caption-2">Pick up time</p><p class="body-4">${formatTime(trip.scheduled_start)}</p></div>
+        <label class="caption-2" for="pickup-${escapeHtml(trip.trip_id)}">Pick up <select id="pickup-${escapeHtml(trip.trip_id)}" class="pickup-select">${pickupOptions}</select></label>
+        <label class="caption-2" for="dropoff-${escapeHtml(trip.trip_id)}">Drop off <select id="dropoff-${escapeHtml(trip.trip_id)}" class="dropoff-select">${dropoffOptions}</select></label>
+        <div><p class="caption-2">Seat selected</p><p class="body-4" id="seat-selected">${selectedSeat || 'None selected'}</p></div>
+        <div><p class="caption-2">Fare per seat</p><p class="body-4">${money(fare, currency)}</p></div>
+        <div><p class="caption-2">Total fare</p><p class="title-4" id="fare-total">${money(total, currency)}</p></div>
+      </div>
+      <button type="button" class="button-md" id="proceed-to-passenger" ${selectedSeat ? '' : 'disabled'}>Proceed</button>
+    </section>
+  `;
+}
+
+async function showSeats(tripId) {
+  if (selectedTrip?.trip_id === tripId) {
+    selectedTrip = null;
+    selectedSeat = null;
+    renderTripResults();
+    renderBookingFlow();
+    renderBookingSteps(bookingStep);
+    return;
+  }
+  selectedTrip = trips.find(trip => trip.trip_id === tripId) || null;
+  selectedSeat = null;
+  bookingStep = 'trip';
+  bookingError = '';
+  if (!selectedTrip) return;
+  pickup = selectedTrip.origin || '';
+  dropoff = selectedTrip.destination || '';
+  try {
+    seatAvailability = await api('/v1/scheduled/trips/' + encodeURIComponent(tripId) + '/seats');
+  } catch (error) {
+    bookingError = error.message;
+    setBookingMessage('Seat availability failed. No seat has been reserved. ' + error.message, true);
+  }
+  renderTripResults();
+  renderBookingFlow();
+  renderBookingSteps(bookingStep);
+  if (selectedTrip) bindSeatControls(selectedTrip);
+}
+
+function bindSeatControls(trip) {
+  document.querySelectorAll('[data-seat]').forEach(button => {
+    button.addEventListener('click', () => {
+      selectedSeat = Number(button.dataset.seat);
+      renderTripResults();
+      renderBookingFlow();
+      renderBookingSteps(bookingStep);
+      bindSeatControls(trip);
+    });
+  });
+  const pickupSelect = document.querySelector('.pickup-select');
+  const dropoffSelect = document.querySelector('.dropoff-select');
+  if (pickupSelect) pickupSelect.addEventListener('change', event => { pickup = event.target.value; });
+  if (dropoffSelect) dropoffSelect.addEventListener('change', event => { dropoff = event.target.value; });
+  const proceed = document.getElementById('proceed-to-passenger');
+  if (proceed) proceed.addEventListener('click', () => { bookingStep = 'passenger'; renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep); });
+}
+
+function renderBookingFlow() {
+  const target = document.getElementById('booking-flow');
+  if (bookingStep === 'passenger') target.innerHTML = renderPassengerStep();
+  else if (bookingStep === 'payment') target.innerHTML = renderPaymentStep();
+  else if (bookingStep === 'confirmed') target.innerHTML = renderConfirmation();
+  else target.innerHTML = '';
+
+  if (bookingStep === 'passenger') bindPassengerForm();
+  if (bookingStep === 'payment') bindPaymentForm();
+  if (bookingStep === 'confirmed') bindConfirmationActions();
+}
+
+function tripSummary() {
+  if (!selectedTrip || !selectedSeat) return '<p class="unknown">No trip + seat selected</p>';
+  return `
+    <div class="booking-summary">
+      <p class="title-4">${escapeHtml(selectedTrip.origin || 'Origin')} to ${escapeHtml(selectedTrip.destination || 'Destination')}</p>
+      <p class="body-5">${escapeHtml(formatShortDate(selectedTrip.scheduled_start))} · ${formatTime(selectedTrip.scheduled_start)}</p>
+      <p class="body-5">Trip code · ${escapeHtml(selectedTrip.trip_code || selectedTrip.trip_id)}</p>
+      <p class="body-5">Seat · ${selectedSeat}</p>
+      <p class="body-5">Pick up · ${escapeHtml(pickup || 'Not recorded')}</p>
+      <p class="body-5">Drop off · ${escapeHtml(dropoff || 'Not recorded')}</p>
+      <p class="title-4">Total fare · ${money(selectedTrip.fare_minor, selectedTrip.currency || 'USD')}</p>
+    </div>`;
+}
+
+function renderPassengerStep() {
+  return `
+    <section class="booking-stage" aria-labelledby="passenger-heading">
+      <h3 id="passenger-heading" class="heading-4">Passenger details</h3>
+      ${tripSummary()}
+      <form id="passenger-form" class="passenger-form" novalidate>
+        <label for="passenger-name" class="caption-3">Passenger name</label>
+        <input id="passenger-name" name="customer-name" type="text" required autocomplete="name">
+        <label for="passenger-contact" class="caption-3">Contact email (test data only)</label>
+        <input id="passenger-contact" name="customer-contact" type="email" autocomplete="email">
+        <p class="form-error" id="passenger-error" role="alert" hidden></p>
+        <div class="stage-actions">
+          <button type="button" class="button-md button-secondary" id="back-to-trip">Back</button>
+          <button type="submit" class="button-md">Continue to payment</button>
+        </div>
+      </form>
+    </section>`;
+}
+
+function bindPassengerForm() {
+  document.getElementById('back-to-trip').addEventListener('click', () => { bookingStep = 'trip'; renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep); if (selectedTrip) bindSeatControls(selectedTrip); });
+  document.getElementById('passenger-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const nameInput = document.getElementById('passenger-name');
+    const contactInput = document.getElementById('passenger-contact');
+    const errorTarget = document.getElementById('passenger-error');
+    const name = nameInput.value.trim();
+    const contact = contactInput.value.trim();
+    const invalid = !name ? 'Passenger name is required.' : contact && !contactInput.validity.valid ? 'Contact email format is invalid. Check it or leave it empty.' : '';
+    if (invalid) { errorTarget.textContent = invalid; errorTarget.hidden = false; nameInput.setAttribute('aria-invalid', String(!name)); contactInput.setAttribute('aria-invalid', String(Boolean(contact && !contactInput.validity.valid))); return; }
+    errorTarget.hidden = true;
+    nameInput.setAttribute('aria-invalid', 'false');
+    contactInput.setAttribute('aria-invalid', 'false');
+    const submit = event.currentTarget.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    try {
+      reservation = await api('/v1/scheduled/reservations/hold', {
+        method: 'POST',
+        body: JSON.stringify({
+          trip_id: selectedTrip.trip_id,
+          customer_name: name,
+          customer_contact: contact || null,
+          seat_number: selectedSeat,
+          pickup,
+          dropoff,
+          passenger_count: 1,
+        }),
+      });
+      bookingStep = 'payment';
+      paymentReference = 'sandbox-' + crypto.randomUUID();
+      renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep);
+    } catch (error) {
+      errorTarget.textContent = error.message + '. No seat has been reserved; refresh availability or choose another seat.';
+      errorTarget.hidden = false;
+      submit.disabled = false;
+    }
+  });
+}
+
+function renderPaymentStep() {
+  const currency = reservation?.currency || selectedTrip?.currency || 'USD';
+  const total = reservation?.price_minor ?? selectedTrip?.fare_minor ?? 0;
+  return `
+    <section class="booking-stage" aria-labelledby="payment-heading">
+      <h3 id="payment-heading" class="heading-4">Payment</h3>
+      ${tripSummary()}
+      <div class="payment-box">
+        <p class="title-4">Sandbox payment</p>
+        <p class="body-5">No card number, CVV, bank, or production payment. Server checks verified payment, amount, currency, state, hold, idempotency, QR ticket, cancellation, refund, reconciliation, and policy.</p>
+        <label class="caption-3" for="payment-method">Payment method</label>
+        <select id="payment-method"><option value="sandbox">Sandbox verified payment</option></select>
+        <p class="body-4">Amount due · ${money(total, currency)}</p>
+        <p class="caption-2">Reservation · ${escapeHtml(reservation?.reservation_id || 'Unknown')}</p>
+        <p class="caption-2">Hold expires · ${escapeHtml(reservation?.hold_expires_at || 'Unknown')}</p>
+      </div>
+      <form id="payment-form" class="payment-form">
+        <p class="form-error" id="payment-error" role="alert" hidden></p>
+        <div class="stage-actions">
+          <button type="button" class="button-md button-secondary" id="back-to-passenger">Back</button>
+          <button type="submit" class="button-md">Pay sandbox + issue QR ticket</button>
+        </div>
+      </form>
+    </section>`;
+}
+
+function bindPaymentForm() {
+  document.getElementById('back-to-passenger').addEventListener('click', () => { bookingStep = 'passenger'; renderBookingFlow(); renderBookingSteps(bookingStep); });
+  document.getElementById('payment-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const errorTarget = document.getElementById('payment-error');
+    const submit = event.currentTarget.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    try {
+      confirmation = await api('/v1/scheduled/reservations/' + encodeURIComponent(reservation.reservation_id) + '/pay', {
+        method: 'POST',
+        body: JSON.stringify({
+          payment_reference: paymentReference,
+          idempotency_key: reservation.reservation_id + '-checkout',
+          amount_minor: reservation.price_minor,
+          currency: reservation.currency,
+        }),
+      });
+      bookingStep = 'confirmed';
+      renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep);
+      loadBookings();
+    } catch (error) {
+      errorTarget.textContent = error.message + '. No QR ticket has been issued; check hold expiry + seat availability + payment status + reconciliation.';
+      errorTarget.hidden = false;
+      submit.disabled = false;
+    }
+  });
+}
+
+function renderConfirmation() {
+  const ticket = confirmation?.ticket || {};
+  const reservationId = confirmation?.reservation_id || reservation?.reservation_id || '';
+  return `
+    <section class="booking-stage confirmation" aria-labelledby="confirmation-heading">
+      <h3 id="confirmation-heading" class="heading-4">Booking confirmed</h3>
+      ${tripSummary()}
+      <div class="qr-ticket">
+        <p class="title-4">QR ticket</p>
+        <p class="body-5">Server verified sandbox payment + issued QR ticket. Copy QR credential for conductor verification. No production payment.</p>
+        <code id="qr-output">${escapeHtml(ticket.credential || 'No ticket issued; check payment + reconciliation.')}</code>
+        <p class="caption-2">Ticket · ${escapeHtml(ticket.ticket_id || 'Unknown')}</p>
+        <p class="caption-2">Reservation · ${escapeHtml(reservationId)}</p>
+      </div>
+      <div class="stage-actions">
+        <button type="button" class="button-md button-secondary" id="copy-ticket">Copy QR credential</button>
+        <button type="button" class="button-md button-secondary" id="print-ticket">Print ticket</button>
+        <button type="button" class="button-md button-secondary" id="reissue-ticket">Reissue ticket</button>
+        <button type="button" class="button-md button-secondary" id="cancel-confirmed">Cancel + refund</button>
+      </div>
+      <p class="form-error" id="confirmation-error" role="alert" hidden></p>
+    </section>`;
+}
+
+function bindConfirmationActions() {
+  const reservationId = confirmation?.reservation_id || reservation?.reservation_id;
+  document.getElementById('copy-ticket').addEventListener('click', async () => {
+    const credential = confirmation?.ticket?.credential || '';
+    try { await navigator.clipboard.writeText(credential); setBookingMessage('QR credential copied.'); }
+    catch { setBookingMessage('Clipboard failed. Select QR credential manually.', true); }
+  });
+  document.getElementById('print-ticket').addEventListener('click', () => window.print());
+  document.getElementById('reissue-ticket').addEventListener('click', async () => {
+    try { confirmation = await api('/v1/scheduled/bookings/' + encodeURIComponent(reservationId) + '/reissue', { method: 'POST', body: '{}' }); renderBookingFlow(); }
+    catch (error) { document.getElementById('confirmation-error').textContent = error.message; document.getElementById('confirmation-error').hidden = false; }
+  });
+  document.getElementById('cancel-confirmed').addEventListener('click', async () => {
+    try { await api('/v1/scheduled/bookings/' + encodeURIComponent(reservationId) + '/cancel', { method: 'POST', body: JSON.stringify({ reason: document.getElementById('cancel-reason')?.value || 'customer request', refund: true }) }); bookingStep = 'trip'; reservation = null; confirmation = null; selectedSeat = null; await searchTrips(); loadBookings(); }
+    catch (error) { document.getElementById('confirmation-error').textContent = error.message; document.getElementById('confirmation-error').hidden = false; }
+  });
+}
+
+async function searchTrips() {
+  const origin = document.getElementById('booking-origin').value.trim();
+  const destination = document.getElementById('booking-destination').value.trim();
+  const date = document.getElementById('booking-date').value;
+  const hideFullyBooked = document.getElementById('hide-fully-booked').checked;
+  const params = new URLSearchParams();
+  if (origin) params.set('origin', origin);
+  if (destination) params.set('destination', destination);
+  if (date) params.set('date', date);
+  params.set('hide_fully_booked', String(hideFullyBooked));
+
+  bookingLoading = true; bookingError = ''; setBookingError(''); setBookingMessage('Checking authoritative schedule + seat availability…');
+  renderTripResults(); renderBookingSteps('trip');
+  try {
+    const result = await api('/v1/scheduled/search?' + params.toString());
+    trips = result.trips || [];
+    selectedTrip = null; selectedSeat = null; seatAvailability = null;
+    bookingStep = 'trip';
+    setBookingMessage(result.trip_count ? result.trip_count + ' trip' + (result.trip_count === 1 ? '' : 's') + ' found. Conditional schedule + price + seat checks are server authoritative.' : 'No trips found; no schedule or price has been invented.');
+    renderDateRail(date);
+  } catch (error) {
+    trips = []; bookingError = error.message; setBookingError(error.message); setBookingMessage('Trip search failed. ' + error.message, true);
+  } finally { bookingLoading = false; renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep); }
+}
+
+function renderDateRail(selectedDate) {
+  const target = document.getElementById('booking-date-rail');
+  const base = toInputDate(selectedDate) || localDateString();
+  const days = [];
+  for (let offset = 0; offset < 5; offset += 1) {
+    const date = new Date(base + 'T12:00:00');
+    date.setDate(date.getDate() + offset);
+    const value = localDateString(date);
+    const matching = trips.filter(trip => String(trip.scheduled_start || '').slice(0, 10) === value).length;
+    days.push(`<button type="button" class="date-chip ${value === base ? 'active' : ''}" data-date="${value}"><span>${formatShortDate(value + 'T12:00:00')}</span><small>${matching ? matching + ' found' : 'No data'}</small></button>`);
+  }
+  target.innerHTML = days.join('');
+  target.querySelectorAll('[data-date]').forEach(button => button.addEventListener('click', () => { document.getElementById('booking-date').value = button.dataset.date; searchTrips(); }));
+}
+
+// ---------- tracking ----------
+document.getElementById('tracking-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const busNumber = document.getElementById('bus-number').value.trim();
+  const status = document.getElementById('tracking-status');
+  status.textContent = 'Checking authoritative backend…';
+  try {
+    const result = await api('/v1/buses/' + encodeURIComponent(busNumber) + '/location');
+    render('tracking-result', result);
+    status.textContent = result.tracking_status + (result.stale ? '; stale' : '') + (result.last_updated ? '; last updated ' + result.last_updated : '; no last updated time');
+  } catch (error) { status.textContent = 'Could not check location'; render('tracking-result', { tracking_status: 'no_data', error: error.message, unknown_not_zero: true }); }
+});
+
+// ---------- booking management ----------
+function renderBookings(bookings) {
+  if (!bookings.length) return '<div class="empty-state"><p class="title-4">No bookings found</p><p class="body-5">No scheduled booking has been recorded. Conditional reservations remain separate from provincial conductor payment.</p></div>';
+  return '<div class="booking-table-wrap"><table class="booking-table"><thead><tr><th>Reservation</th><th>Trip</th><th>Seat</th><th>Pick up</th><th>Drop off</th><th>Status</th><th>Payment</th><th>Amount</th><th>Actions</th></tr></thead><tbody>' + bookings.map(booking => `
+    <tr>
+      <td><code>${escapeHtml(booking.reservation_id)}</code></td>
+      <td>${escapeHtml(booking.trip_id)}</td>
+      <td>${booking.seat_number}</td>
+      <td>${escapeHtml(booking.pickup || 'Not recorded')}</td>
+      <td>${escapeHtml(booking.dropoff || 'Not recorded')}</td>
+      <td>${escapeHtml(booking.status)}</td>
+      <td>${escapeHtml(booking.payment_status)}</td>
+      <td>${money(booking.price_minor, booking.currency)}</td>
+      <td><div class="row-actions"><button type="button" data-cancel="${escapeHtml(booking.reservation_id)}">Cancel + refund</button><button type="button" data-reissue="${escapeHtml(booking.reservation_id)}">Reissue QR</button></div></td>
+    </tr>`).join('') + '</tbody></table></div>';
+}
+
+async function loadBookings() {
+  const status = document.getElementById('booking-action-status');
+  try {
+    const bookings = await api('/v1/scheduled/bookings');
+    document.getElementById('bookings').innerHTML = renderBookings(bookings);
+    document.querySelectorAll('[data-cancel]').forEach(button => button.addEventListener('click', async () => { await api('/v1/scheduled/bookings/' + encodeURIComponent(button.dataset.cancel) + '/cancel', { method: 'POST', body: JSON.stringify({ reason: document.getElementById('cancel-reason').value, refund: true }) }).catch(error => { status.textContent = error.message; }); loadBookings(); }));
+    document.querySelectorAll('[data-reissue]').forEach(button => button.addEventListener('click', async () => { try { const reissued = await api('/v1/scheduled/bookings/' + encodeURIComponent(button.dataset.reissue) + '/reissue', { method: 'POST', body: '{}' }); document.getElementById('bookings').insertAdjacentHTML('beforeend', '<p class="caption-2">Reissued QR credential · <code>' + escapeHtml(reissued.ticket?.credential || 'Unknown') + '</code></p>'); } catch (error) { status.textContent = error.message; } }));
+  } catch (error) { document.getElementById('bookings').innerHTML = '<div class="inline-error">' + escapeHtml(error.message) + '</div>'; }
+}
+
+document.getElementById('booking-search-form').addEventListener('submit', event => { event.preventDefault(); searchTrips(); });
+document.getElementById('switch-location').addEventListener('click', () => { const origin = document.getElementById('booking-origin'); const destination = document.getElementById('booking-destination'); const value = origin.value; origin.value = destination.value; destination.value = value; });
+document.getElementById('add-filter').addEventListener('click', () => { const filters = document.getElementById('booking-filters'); filters.hidden = !filters.hidden; document.getElementById('add-filter').setAttribute('aria-expanded', String(!filters.hidden)); });
+document.getElementById('hide-fully-booked').addEventListener('change', searchTrips);
+document.getElementById('load-bookings').addEventListener('click', loadBookings);
+document.getElementById('retrieve-booking').addEventListener('click', async () => { const id = document.getElementById('retrieve-reservation-id').value.trim(); if (!id) return; try { const result = await api('/v1/scheduled/bookings/' + encodeURIComponent(id)); document.getElementById('bookings').innerHTML = renderBookings([result]); } catch (error) { document.getElementById('bookings').innerHTML = '<div class="inline-error">' + escapeHtml(error.message) + '</div>'; } });
+
+// ---------- query params + initial search ----------
+(function initCustomerBooking() {
+  const params = new URLSearchParams(window.location.search);
+  document.getElementById('booking-origin').value = params.get('origin') || 'EDSA Cubao';
+  document.getElementById('booking-destination').value = params.get('destination') || params.get('to') || '';
+  document.getElementById('booking-date').value = toInputDate(params.get('date')) || localDateString();
+  renderDateRail(document.getElementById('booking-date').value);
+  renderBookingSteps('trip');
+  searchTrips();
+})();

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bus Fleet Versioned Event Envelope",
+  "type": "object",
+  "required": ["event_id", "event_type", "event_version", "occurred_at", "received_at", "source", "payload"],
+  "additionalProperties": true,
+  "properties": {
+    "event_id": {"type": "string", "minLength": 1, "description": "Unique idempotency key; duplicate delivery returns original + no duplicate effect"},
+    "event_type": {"type": "string", "minLength": 1},
+    "event_version": {"type": "integer", "minimum": 1},
+    "occurred_at": {"type": "string", "format": "date-time", "description": "Source timestamp UTC"},
+    "received_at": {"type": "string", "format": "date-time", "description": "Backend/adapter receipt timestamp UTC"},
+    "source": {"type": "string", "minLength": 1, "description": "android_phone + CCTV + sensor + conductor + payment + invoice + shop + CAN + etc; untrusted data"},
+    "source_type": {"type": ["string", "null"]},
+    "tenant_id": {"type": ["string", "null"]},
+    "operator_id": {"type": ["string", "null"]},
+    "vehicle_id": {"type": ["string", "null"]},
+    "trip_id": {"type": ["string", "null"]},
+    "stopover_id": {"type": ["string", "null"]},
+    "component_id": {"type": ["string", "null"]},
+    "device_id": {"type": ["string", "null"]},
+    "sensor_id": {"type": ["string", "null"]},
+    "correlation_id": {"type": ["string", "null"]},
+    "causation_id": {"type": ["string", "null"]},
+    "actor": {"type": ["object", "null"], "properties": {"type": {"type": "string"}, "id": {"type": "string"}}},
+    "payload": {"type": "object"},
+    "raw": {"type": ["object", "array", "string", "number", "boolean", "null"]}
+  }
+}

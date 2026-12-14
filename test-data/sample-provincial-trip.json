@@ -1,0 +1,17 @@
+{
+  "trip_id": "sample-trip",
+  "vehicle_id": "sample-vehicle",
+  "bus_number": "PROV-001",
+  "description": "Synthetic recorded replay only; no real person + conductor + payment + evidence + location.",
+  "conductor_truth": {"boarding": 1, "alighting": 0, "revenue_minor": null},
+  "location_events": [
+    {"event_id": "p1", "timestamp": "2026-12-08T12:00:00Z", "latitude": 1.0, "longitude": 1.0, "accuracy_meters": 10, "speed_meters_per_second": 12},
+    {"event_id": "p2", "timestamp": "2026-12-08T12:00:05Z", "latitude": 1.001, "longitude": 1.001, "accuracy_meters": 10, "speed_meters_per_second": 10},
+    {"event_id": "p3", "timestamp": "2026-12-08T12:00:10Z", "latitude": 1.002, "longitude": 1.002, "accuracy_meters": 10, "speed_meters_per_second": 9},
+    {"event_id": "s1", "timestamp": "2026-12-08T12:01:00Z", "latitude": 1.005, "longitude": 1.005, "accuracy_meters": 10, "speed_meters_per_second": 0},
+    {"event_id": "s2", "timestamp": "2026-12-08T12:01:05Z", "latitude": 1.005001, "longitude": 1.005001, "accuracy_meters": 10, "speed_meters_per_second": 0},
+    {"event_id": "s3", "timestamp": "2026-12-08T12:01:12Z", "latitude": 1.005002, "longitude": 1.005002, "accuracy_meters": 10, "speed_meters_per_second": 0},
+    {"event_id": "s4", "timestamp": "2026-12-08T12:01:13Z", "latitude": 1.006, "longitude": 1.006, "accuracy_meters": 10, "speed_meters_per_second": 10},
+    {"event_id": "p4", "timestamp": "2026-12-08T12:02:00Z", "latitude": 1.01, "longitude": 1.01, "accuracy_meters": 10, "speed_meters_per_second": 12}
+  ]
+}
