@@ -660,6 +660,443 @@ function initAIReport() {
 registerSection('section-ai-report', initAIReport);
 
 // ============================================================================
+// Registry — buses, people, scheduled trips, assignments
+// ============================================================================
+let registryScheduledCache = [];
+
+function setListHtml(id, html) {
+  const el = document.getElementById(id);
+  if (el) el.innerHTML = html;
+}
+
+function listError(id, err) {
+  setListHtml(id, '<p class="unknown">Could not load: ' + escapeHtml(err.message) + '</p>');
+}
+
+function formatMoney(minor, currency) {
+  if (minor == null) return '—';
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency', currency: currency || 'PHP'
+    }).format(Number(minor) / 100);
+  } catch (err) {
+    return (Number(minor) / 100).toFixed(2) + ' ' + (currency || '');
+  }
+}
+
+function fillSelect(id, items, valueKey, labelFn, placeholder) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const previous = el.value;
+  el.innerHTML = (placeholder ? '<option value="">' + escapeHtml(placeholder) + '</option>' : '') +
+    items.map(item => '<option value="' + escapeHtml(item[valueKey]) + '">' +
+      escapeHtml(labelFn(item)) + '</option>').join('');
+  if (previous && items.some(item => String(item[valueKey]) === previous)) el.value = previous;
+}
+
+function statusControls(kind, id, current, options, label) {
+  return '<select class="inline-select" data-status-target="' + kind + '" data-id="' + escapeHtml(id) + '" aria-label="Status for ' + escapeHtml(label) + '">' +
+    options.map(s => '<option value="' + s + '"' + (s === current ? ' selected' : '') + '>' + s + '</option>').join('') +
+    '</select> ' +
+    '<button type="button" class="secondary small" data-status-apply="' + kind + '" data-id="' + escapeHtml(id) + '">Set</button>';
+}
+
+async function loadRegistryBuses() {
+  try {
+    const vehicles = await api('/v1/vehicles');
+    if (!Array.isArray(vehicles)) throw new Error('Unexpected /v1/vehicles response');
+    if (!vehicles.length) {
+      setListHtml('buses-list', '<p class="unknown">No buses registered yet.</p>');
+      return;
+    }
+    setListHtml('buses-list',
+      '<table class="data-table"><thead><tr>' +
+      '<th>Bus number</th><th>Plate</th><th>Fleet</th><th>Capacity</th><th>Status</th>' +
+      '<th>System vehicle ID</th><th>Change status</th>' +
+      '</tr></thead><tbody>' +
+      vehicles.map(v =>
+        '<tr>' +
+        '<td>' + escapeHtml(v.bus_number) + '</td>' +
+        '<td>' + escapeHtml(v.plate_number || '—') + '</td>' +
+        '<td>' + escapeHtml(v.fleet_number || '—') + '</td>' +
+        '<td>' + escapeHtml(v.capacity) + '</td>' +
+        '<td><span class="badge badge-' + escapeHtml(v.status) + '">' + escapeHtml(v.status) + '</span></td>' +
+        '<td><code class="id-value">' + escapeHtml(v.vehicle_id) + '</code></td>' +
+        '<td>' + statusControls('vehicle', v.vehicle_id, v.status,
+          ['available', 'in_service', 'maintenance', 'retired'], v.bus_number) + '</td>' +
+        '</tr>'
+      ).join('') +
+      '</tbody></table>');
+  } catch (err) {
+    listError('buses-list', err);
+  }
+}
+
+async function loadRegistryStaff() {
+  try {
+    const staff = await api('/v1/staff');
+    if (!Array.isArray(staff)) throw new Error('Unexpected /v1/staff response');
+    if (!staff.length) {
+      setListHtml('staff-list', '<p class="unknown">No people registered yet.</p>');
+      return;
+    }
+    setListHtml('staff-list',
+      '<table class="data-table"><thead><tr>' +
+      '<th>Name</th><th>Role</th><th>Employee no.</th><th>Phone</th><th>Status</th>' +
+      '<th>System staff ID</th><th>Change status</th>' +
+      '</tr></thead><tbody>' +
+      staff.map(s =>
+        '<tr>' +
+        '<td>' + escapeHtml(s.full_name) + '</td>' +
+        '<td>' + escapeHtml(s.role) + '</td>' +
+        '<td>' + escapeHtml(s.employee_number || '—') + '</td>' +
+        '<td>' + escapeHtml(s.phone || '—') + '</td>' +
+        '<td><span class="badge badge-' + escapeHtml(s.status) + '">' + escapeHtml(s.status) + '</span></td>' +
+        '<td><code class="id-value">' + escapeHtml(s.staff_id) + '</code></td>' +
+        '<td>' + statusControls('staff', s.staff_id, s.status,
+          ['active', 'on_leave', 'inactive'], s.full_name) + '</td>' +
+        '</tr>'
+      ).join('') +
+      '</tbody></table>');
+  } catch (err) {
+    listError('staff-list', err);
+  }
+}
+
+async function loadRegistryScheduled() {
+  try {
+    const trips = await api('/v1/scheduled/trips');
+    if (!Array.isArray(trips)) throw new Error('Unexpected /v1/scheduled/trips response');
+    registryScheduledCache = trips;
+    if (!trips.length) {
+      setListHtml('scheduled-list', '<p class="unknown">No scheduled trips yet.</p>');
+      return;
+    }
+    setListHtml('scheduled-list',
+      '<table class="data-table"><thead><tr>' +
+      '<th>Trip code</th><th>Route</th><th>Departure</th><th>Seats</th><th>Fare</th>' +
+      '<th>Bus</th><th>System scheduled trip ID</th>' +
+      '</tr></thead><tbody>' +
+      trips.map(t =>
+        '<tr>' +
+        '<td>' + escapeHtml(t.trip_code || '—') + '</td>' +
+        '<td>' + escapeHtml((t.origin || '—') + ' → ' + (t.destination || '—')) + '</td>' +
+        '<td>' + escapeHtml(t.scheduled_start || '—') + '</td>' +
+        '<td>' + escapeHtml(t.capacity) + '</td>' +
+        '<td>' + escapeHtml(formatMoney(t.fare_minor, t.currency)) + '</td>' +
+        '<td><code class="id-value">' + escapeHtml(t.vehicle_id) + '</code></td>' +
+        '<td><code class="id-value">' + escapeHtml(t.trip_id) + '</code></td>' +
+        '</tr>'
+      ).join('') +
+      '</tbody></table>');
+  } catch (err) {
+    listError('scheduled-list', err);
+  }
+}
+
+async function loadRegistryAssignments() {
+  try {
+    const assignments = await api('/v1/assignments');
+    if (!Array.isArray(assignments)) throw new Error('Unexpected /v1/assignments response');
+    if (!assignments.length) {
+      setListHtml('assignments-list', '<p class="unknown">No assignments yet.</p>');
+      return;
+    }
+    setListHtml('assignments-list',
+      '<table class="data-table"><thead><tr>' +
+      '<th>Trip</th><th>Bus</th><th>Conductor</th><th>Driver</th><th>Type</th><th>Status</th>' +
+      '<th>Assigned at</th><th>System assignment ID</th><th>Action</th>' +
+      '</tr></thead><tbody>' +
+      assignments.map(a => {
+        const route = a.scheduled_origin || a.scheduled_destination
+          ? (a.scheduled_origin || '—') + ' → ' + (a.scheduled_destination || '—')
+          : null;
+        return '<tr>' +
+          '<td>' + (route ? escapeHtml(route) + '<br>' : '') +
+          '<code class="id-value">' + escapeHtml(a.trip_id) + '</code></td>' +
+          '<td>' + escapeHtml(a.bus_number || a.vehicle_id) + '</td>' +
+          '<td>' + escapeHtml(a.conductor_name || '—') +
+          (a.conductor_employee_number ? '<br><small>' + escapeHtml(a.conductor_employee_number) + '</small>' : '') + '</td>' +
+          '<td>' + escapeHtml(a.driver_name || '—') +
+          (a.driver_employee_number ? '<br><small>' + escapeHtml(a.driver_employee_number) + '</small>' : '') + '</td>' +
+          '<td>' + escapeHtml(a.assignment_type) + '</td>' +
+          '<td><span class="badge badge-' + escapeHtml(a.status) + '">' + escapeHtml(a.status) + '</span></td>' +
+          '<td>' + escapeHtml(a.assigned_at || '—') + '</td>' +
+          '<td><code class="id-value">' + escapeHtml(a.assignment_id) + '</code></td>' +
+          '<td>' + (a.status === 'assigned' || a.status === 'active'
+            ? '<button type="button" class="secondary small" data-release-assignment="' + escapeHtml(a.assignment_id) + '">Release</button>'
+            : '—') + '</td>' +
+          '</tr>';
+      }).join('') +
+      '</tbody></table>');
+  } catch (err) {
+    listError('assignments-list', err);
+  }
+}
+
+async function populateRegistrySelects() {
+  try {
+    const vehicles = await api('/v1/vehicles');
+    fillSelect('sched-vehicle', vehicles, 'vehicle_id',
+      v => v.bus_number + (v.plate_number ? ' · ' + v.plate_number : ''),
+      '— select a bus —');
+    fillSelect('assign-vehicle', vehicles, 'vehicle_id',
+      v => v.bus_number + (v.plate_number ? ' · ' + v.plate_number : ''),
+      '— select a bus —');
+  } catch (err) {
+    // list loaders already surface errors
+  }
+  try {
+    const conductors = await api('/v1/staff?role=conductor&status=active');
+    fillSelect('assign-conductor', conductors, 'staff_id',
+      s => s.full_name + (s.employee_number ? ' · ' + s.employee_number : ''),
+      '— unassigned —');
+  } catch (err) { /* ignore */ }
+  try {
+    const drivers = await api('/v1/staff?role=driver&status=active');
+    fillSelect('assign-driver', drivers, 'staff_id',
+      s => s.full_name + (s.employee_number ? ' · ' + s.employee_number : ''),
+      '— unassigned —');
+  } catch (err) { /* ignore */ }
+  fillSelect('assign-scheduled-trip', registryScheduledCache, 'trip_id',
+    t => (t.trip_code || 'trip') + ' · ' + (t.origin || '—') + ' → ' + (t.destination || '—') + ' · ' + (t.scheduled_start || ''),
+    '— select a scheduled trip —');
+}
+
+async function refreshRegistry() {
+  await loadRegistryScheduled();
+  await Promise.all([
+    loadRegistryBuses(),
+    loadRegistryStaff(),
+    loadRegistryAssignments(),
+    populateRegistrySelects()
+  ]);
+}
+
+function activateRegistryTab(name) {
+  document.querySelectorAll('.tab-btn[data-registry-tab]').forEach(btn => {
+    const active = btn.dataset.registryTab === name;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  document.querySelectorAll('.registry-panel').forEach(panel => {
+    const active = panel.id === 'registry-' + name;
+    panel.classList.toggle('active', active);
+    panel.hidden = !active;
+  });
+}
+
+function localDateTimeValue(date) {
+  const pad = n => String(n).padStart(2, '0');
+  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
+    'T' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+}
+
+function initRegistry() {
+  document.querySelectorAll('.tab-btn[data-registry-tab]').forEach(btn => {
+    if (btn.dataset.bound) return;
+    btn.dataset.bound = '1';
+    btn.addEventListener('click', () => activateRegistryTab(btn.dataset.registryTab));
+  });
+
+  bind('bus-form', 'submit', async event => {
+    event.preventDefault();
+    try {
+      const vehicle = await api('/v1/vehicles', {
+        method: 'POST',
+        body: JSON.stringify({
+          bus_number: str('bus-number'),
+          plate_number: str('bus-plate'),
+          fleet_number: str('bus-fleet'),
+          capacity: num('bus-capacity'),
+          vehicle_model: str('bus-model'),
+          fuel_type: str('bus-fuel')
+        })
+      });
+      output('bus-form-output', {
+        created: vehicle.bus_number,
+        vehicle_id: vehicle.vehicle_id,
+        note: 'System vehicle ID is generated by the backend and is read-only.'
+      });
+      event.target.reset();
+      const capacityEl = document.getElementById('bus-capacity');
+      if (capacityEl) capacityEl.value = '30';
+      await refreshRegistry();
+    } catch (err) {
+      outputError('bus-form-output', err.message);
+    }
+  });
+
+  bind('staff-form', 'submit', async event => {
+    event.preventDefault();
+    try {
+      const staff = await api('/v1/staff', {
+        method: 'POST',
+        body: JSON.stringify({
+          full_name: str('staff-name'),
+          role: str('staff-role') || 'conductor',
+          employee_number: str('staff-employee'),
+          phone: str('staff-phone'),
+          license_number: str('staff-license')
+        })
+      });
+      output('staff-form-output', {
+        created: staff.full_name,
+        staff_id: staff.staff_id,
+        role: staff.role,
+        note: 'System staff ID is generated by the backend and is read-only.'
+      });
+      event.target.reset();
+      await refreshRegistry();
+    } catch (err) {
+      outputError('staff-form-output', err.message);
+    }
+  });
+
+  bind('scheduled-form', 'submit', async event => {
+    event.preventDefault();
+    try {
+      const fare = num('sched-fare');
+      if (fare == null) { outputError('scheduled-form-output', 'Enter a fare per seat'); return; }
+      const trip = await api('/v1/scheduled/trips', {
+        method: 'POST',
+        body: JSON.stringify({
+          vehicle_id: str('sched-vehicle'),
+          origin: str('sched-origin'),
+          destination: str('sched-destination'),
+          scheduled_start: str('sched-start'),
+          scheduled_end: str('sched-end'),
+          capacity: num('sched-capacity'),
+          fare_minor: Math.round(fare * 100),
+          currency: str('sched-currency') || 'PHP',
+          trip_code: str('sched-code')
+        })
+      });
+      output('scheduled-form-output', {
+        created: trip.trip_code,
+        trip_id: trip.trip_id,
+        route: (trip.origin || '') + ' → ' + (trip.destination || ''),
+        fare_minor: trip.fare_minor,
+        note: 'System scheduled trip ID is generated by the backend and is read-only.'
+      });
+      await refreshRegistry();
+    } catch (err) {
+      outputError('scheduled-form-output', err.message);
+    }
+  });
+
+  bind('assign-type', 'change', () => {
+    const scheduled = (str('assign-type') || 'scheduled') === 'scheduled';
+    const schedLabel = document.getElementById('assign-scheduled-label');
+    const actualLabel = document.getElementById('assign-actual-label');
+    if (schedLabel) schedLabel.hidden = !scheduled;
+    if (actualLabel) actualLabel.hidden = scheduled;
+  });
+
+  bind('assign-scheduled-trip', 'change', () => {
+    const id = str('assign-scheduled-trip');
+    if (!id) return;
+    const trip = registryScheduledCache.find(t => t.trip_id === id);
+    const vehicleSelect = document.getElementById('assign-vehicle');
+    if (trip && vehicleSelect && trip.vehicle_id) vehicleSelect.value = trip.vehicle_id;
+  });
+
+  bind('assignment-form', 'submit', async event => {
+    event.preventDefault();
+    try {
+      const type = str('assign-type') || 'scheduled';
+      const tripId = type === 'scheduled' ? str('assign-scheduled-trip') : str('assign-actual-trip');
+      if (!tripId) { outputError('assignment-form-output', 'Select or enter a trip'); return; }
+      const assignment = await api('/v1/assignments', {
+        method: 'POST',
+        body: JSON.stringify({
+          trip_id: tripId,
+          vehicle_id: str('assign-vehicle'),
+          conductor_id: str('assign-conductor'),
+          driver_id: str('assign-driver'),
+          assignment_type: type,
+          notes: str('assign-notes')
+        })
+      });
+      output('assignment-form-output', {
+        assignment_id: assignment.assignment_id,
+        trip_id: assignment.trip_id,
+        conductor: assignment.conductor_name || 'unassigned',
+        driver: assignment.driver_name || 'unassigned',
+        status: assignment.status
+      });
+      await refreshRegistry();
+    } catch (err) {
+      outputError('assignment-form-output', err.message);
+    }
+  });
+
+  bind('refresh-buses', 'click', loadRegistryBuses);
+  bind('refresh-staff', 'click', loadRegistryStaff);
+  bind('refresh-scheduled', 'click', async () => { await loadRegistryScheduled(); await populateRegistrySelects(); });
+  bind('refresh-assignments', 'click', loadRegistryAssignments);
+
+  bind('buses-list', 'click', async event => {
+    const btn = event.target.closest('button[data-status-apply]');
+    if (!btn) return;
+    const select = btn.parentElement.querySelector('select');
+    try {
+      await api('/v1/vehicles/' + encodeURIComponent(btn.dataset.id) + '/status', {
+        method: 'POST',
+        body: JSON.stringify({ status: select.value })
+      });
+      await refreshRegistry();
+    } catch (err) {
+      outputError('bus-form-output', err.message);
+    }
+  });
+
+  bind('staff-list', 'click', async event => {
+    const btn = event.target.closest('button[data-status-apply]');
+    if (!btn) return;
+    const select = btn.parentElement.querySelector('select');
+    try {
+      await api('/v1/staff/' + encodeURIComponent(btn.dataset.id) + '/status', {
+        method: 'POST',
+        body: JSON.stringify({ status: select.value })
+      });
+      await refreshRegistry();
+    } catch (err) {
+      outputError('staff-form-output', err.message);
+    }
+  });
+
+  bind('assignments-list', 'click', async event => {
+    const btn = event.target.closest('button[data-release-assignment]');
+    if (!btn) return;
+    try {
+      await api('/v1/assignments/' + encodeURIComponent(btn.dataset.releaseAssignment) + '/release', {
+        method: 'POST'
+      });
+      await refreshRegistry();
+    } catch (err) {
+      outputError('assignment-form-output', err.message);
+    }
+  });
+
+  const startEl = document.getElementById('sched-start');
+  const endEl = document.getElementById('sched-end');
+  if (startEl && !startEl.value) {
+    const start = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    start.setHours(8, 0, 0, 0);
+    startEl.value = localDateTimeValue(start);
+  }
+  if (endEl && !endEl.value) {
+    const end = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    end.setHours(12, 0, 0, 0);
+    endEl.value = localDateTimeValue(end);
+  }
+
+  refreshRegistry();
+}
+registerSection('section-registry', initRegistry);
+
+// ============================================================================
 // Boot: activate exactly one section, exactly once
 // ============================================================================
 activateSection(idFromHash());

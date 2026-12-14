@@ -19,7 +19,7 @@
 .nav-link{display:flex;align-items:center;padding:.75rem 1rem;color:#475467;text-decoration:none;font-size:.95rem}
 .nav-link:hover{background:#f5f7fb;color:#175cd3}
 .nav-link.active{background:#eef4ff;color:#175cd3;border-right:3px solid #175cd3}
-.sidebar-footer{padding:1rem;font-size:.75rem;color:#8794aa;border-top:1px solid #d7deea;margin-top:auto}
+.sidebar-footer{padding:1rem;font-size:.75rem;color:#5b6779;border-top:1px solid #d7deea;margin-top:auto}
 
 /* ---------- Main Content ---------- */
 .main-content{flex:1;overflow-y:auto;background:#f5f7fb;padding:1rem}
@@ -61,6 +61,34 @@ ul{padding-left:1.25rem}
 .data-table th,.data-table td{border-bottom:1px solid #e4e7ec;padding:.4rem .5rem;text-align:left;vertical-align:top}
 .data-table th{background:#eef2f7;font-weight:600;position:sticky;top:0}
 .data-table tbody tr:hover{background:#f7f9fc}
+
+/* ---------- Registry ---------- */
+.tabs{display:flex;gap:.5rem;flex-wrap:wrap;border-bottom:2px solid #d7deea;margin-bottom:1rem}
+.tab-btn{background:transparent;color:#475467;border:0;border-bottom:3px solid transparent;border-radius:0;margin:0;padding:.6rem .9rem;font-weight:600;cursor:pointer}
+.tab-btn:hover{background:#eef2f7;color:#172033}
+.tab-btn.active{color:#175cd3;border-bottom-color:#175cd3;background:#eef4ff}
+.registry-panel{display:none}
+.registry-panel.active{display:block}
+.table-scroll{max-height:420px;overflow:auto;border:1px solid #e4e7ec;background:#fbfcfe;margin-top:.5rem}
+.table-scroll .data-table{min-width:760px}
+#assignments-list .data-table{min-width:1040px}
+.table-scroll .data-table th{position:sticky;top:0;z-index:1}
+.list-head{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-top:1.5rem}
+.list-head h3{margin:0}
+button.secondary{background:#eef2f7;color:#172033;border:1px solid #c9d2e0}
+button.secondary:hover{background:#dde5f0}
+button.small{padding:.3rem .6rem;font-size:.8rem;margin:0}
+.inline-select{width:auto;min-width:8.5rem;padding:.3rem;font-size:.8rem}
+.badge{display:inline-block;padding:.1rem .5rem;border-radius:999px;font-size:.75rem;font-weight:600;background:#eef2f7;color:#344054}
+.badge-available,.badge-active,.badge-assigned{background:#e7f6ec;color:#05603a}
+.badge-in_service{background:#e8f1ff;color:#175cd3}
+.badge-maintenance,.badge-on_leave{background:#fff4e5;color:#93370d}
+.badge-retired,.badge-inactive,.badge-released{background:#f2f4f7;color:#475467}
+code.id-value{font-size:.75rem;white-space:nowrap}
+@media (max-width: 640px) {
+  dl{grid-template-columns:1fr}
+  dt{margin-top:.5rem}
+}
 
 /* ---------- Map ---------- */
 #map{height:420px;width:100%;border:1px solid #d7deea;border-radius:8px;background:#dfe6ef}

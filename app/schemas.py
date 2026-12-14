@@ -16,6 +16,31 @@ class VehicleIn(BaseModel):
     fuel_type: str | None = None
 
 
+class VehicleStatusIn(BaseModel):
+    status: str
+
+
+class StaffIn(BaseModel):
+    full_name: str = Field(min_length=1, max_length=120)
+    role: str = "conductor"
+    employee_number: str | None = Field(default=None, max_length=60)
+    phone: str | None = Field(default=None, max_length=40)
+    license_number: str | None = Field(default=None, max_length=60)
+
+
+class StaffStatusIn(BaseModel):
+    status: str
+
+
+class AssignmentIn(BaseModel):
+    trip_id: str
+    vehicle_id: str
+    conductor_id: str | None = None
+    driver_id: str | None = None
+    assignment_type: str = "scheduled"
+    notes: str | None = None
+
+
 class LocationIn(BaseModel):
     vehicle_id: str
     latitude: float = Field(ge=-90, le=90)

@@ -186,6 +186,58 @@ def get_vehicle(vehicle_id: str) -> dict[str, Any]:
     return store.get_vehicle(vehicle_id)
 
 
+@app.post("/v1/vehicles/{vehicle_id}/status")
+def set_vehicle_status(vehicle_id: str, payload: VehicleStatusIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.set_vehicle_status(vehicle_id, payload.status, actor=user)
+
+
+# ---------- registry: staff + assignments ----------
+
+@app.post("/v1/staff")
+def register_staff(payload: StaffIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.register_staff(**payload.model_dump(), actor=user)
+
+
+@app.get("/v1/staff")
+def list_staff(role: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+    return store.list_staff(role=role, status=status)
+
+
+@app.get("/v1/staff/{staff_id}")
+def get_staff(staff_id: str) -> dict[str, Any]:
+    return store.get_staff(staff_id)
+
+
+@app.post("/v1/staff/{staff_id}/status")
+def set_staff_status(staff_id: str, payload: StaffStatusIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.set_staff_status(staff_id, payload.status, actor=user)
+
+
+@app.post("/v1/assignments")
+def create_assignment(payload: AssignmentIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.create_assignment(**payload.model_dump(), actor=user)
+
+
+@app.get("/v1/assignments")
+def list_assignments(trip_id: str | None = None, vehicle_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+    return store.list_assignments(trip_id=trip_id, vehicle_id=vehicle_id, status=status)
+
+
+@app.get("/v1/assignments/{assignment_id}")
+def get_assignment(assignment_id: str) -> dict[str, Any]:
+    return store.get_assignment(assignment_id)
+
+
+@app.post("/v1/assignments/{assignment_id}/release")
+def release_assignment(assignment_id: str, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.release_assignment(assignment_id, actor=user)
+
+
 @app.post("/v1/device/location")
 async def device_location(payload: LocationIn, request: Request) -> dict[str, Any]:
     require_role(request, {"conductor", "driver", "fleet_manager", "device", "operator", "admin"})

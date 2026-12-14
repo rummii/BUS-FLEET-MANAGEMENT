@@ -6,9 +6,9 @@ import httpx
 BASE = "http://127.0.0.1:8000"
 CHECKS = [
     ("Customer", "/customer/", ["Find a bus by number", "tracking-form", "Pay sandbox + issue QR ticket", "Booking management", "booking-origin", "booking-date"], "Book Bus Tickets Online"),
-    ("Conductor", "/conductor/", ["Random stopover", "stopover-form", "boarding", "alighting", "revenue_minor", "watchPosition"], "Conductor onboard app"),
+    ("Conductor", "/conductor/", ["Stopover Type", "stopover-type-form", "pending-stopovers", "checkpoint-form", "cp-total-onboard", "Issue Walk-On Ticket", "ticket-issuance-form"], "Conductor · Onboard App"),
     ("Separate Maintenance Tablet", "/maintenance/", ["Fleet Efficiency &amp; Financial Control", "Separate maintenance-department tablet", "service-roster", "invoice"], "Maintenance · Fleet Efficiency &amp; Financial Control"),
-    ("Operator / Admin", "/admin/", ["Accounting", "Fleet", "reconciliation", "audit"], "Operator + Auditor"),
+    ("Operator / Admin", "/admin/", ["Accounting", "Fleet", "reconciliation", "audit"], "Admin · Bus Fleet Audit Dashboard"),
     ("OpenAPI docs", "/docs", ["swagger-ui", "openapi"], "Swagger UI"),
 ]
 

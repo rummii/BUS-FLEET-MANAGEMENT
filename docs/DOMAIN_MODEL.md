@@ -44,6 +44,8 @@ occupancy_after = occupancy_before + boarding - alighting only when source suppo
 
 ```text
 Trip id + vehicle + conductor + driver + route + province + started + ended + scheduled + status + occupancy + odometer + schedule + random + correction + audit
+Staff staff_id + full_name + employee_number + role + phone + license + status + created + updated
+TripAssignment assignment_id + trip + vehicle + conductor + driver + type(scheduled/actual) + status + assigned_at + released_at + assigned_by + notes + audit
 ConductorCollection id + trip + stopover + shift + paying + free + revenue + amount + currency + payment + fare + discount + receipt + source + verified + correction + version
 Remittance id + conductor + shift + trip + amount + currency + payment + remitted + verified + shortage + overage + correction + evidence + approval + version
 ```

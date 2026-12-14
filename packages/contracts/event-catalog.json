@@ -5,6 +5,7 @@
   "correction_model": "append-only original + correction + reversal + replacement + reason + evidence + actor + approval + version",
   "event_types": [
     "vehicle.location", "vehicle.heartbeat", "vehicle.status", "vehicle.odometer_reading", "vehicle.engine_hours_reading", "vehicle.motion_metrics", "vehicle.condition_alert", "vehicle.registered", "vehicle.alias_added",
+    "staff.registered", "staff.status_changed", "trip.assignment_created", "trip.assignment_released",
     "trip.started", "trip.completed", "trip.cancelled", "trip.scheduled", "trip.changed", "trip.efficiency_score_created", "trip.cost_estimated", "trip.cost_recalculated", "trip.cost_finalized", "trip.variance_created",
     "stopover.candidate_created", "stopover.candidate_updated", "stopover.confirmed", "stopover.rejected", "stopover.corrected", "stopover.type_classified", "stopover.location_enriched", "stopover.completed", "stopover.updated",
     "conductor.stopover_reported", "conductor.collection_reported", "conductor.collection_corrected", "conductor.remittance_recorded", "conductor.remittance_reconciled", "conductor.walk_on", "conductor.collection_recorded",

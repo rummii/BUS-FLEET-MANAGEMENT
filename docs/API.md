@@ -22,6 +22,7 @@ GET /                                           app directory
 POST /v1/vehicles
 GET  /v1/vehicles
 GET  /v1/vehicles/{id}
+POST /v1/vehicles/{id}/status
 POST /v1/device/location
 POST /v1/device/events
 GET  /v1/buses/{busNumber}/location
@@ -33,6 +34,21 @@ GET  /v1/trips/{id}/location-history
 WS   /v1/realtime
 GET  /v1/informal-stops
 ```
+
+## Registry: staff + assignments
+
+```http
+POST /v1/staff
+GET  /v1/staff?role={role}&status={status}
+GET  /v1/staff/{staff_id}
+POST /v1/staff/{staff_id}/status
+POST /v1/assignments
+GET  /v1/assignments?trip_id={trip_id}&vehicle_id={vehicle_id}&status={status}
+GET  /v1/assignments/{assignment_id}
+POST /v1/assignments/{assignment_id}/release
+```
+
+`staff_id` and `assignment_id` are backend-assigned UUIDs with `staff-` and `assignment-` prefixes. `employee_number` is optional and unique. `trip_assignments` enforces one active assignment per trip and validates that the vehicle matches the scheduled/actual trip, `conductor_id` references staff with role `conductor`, and `driver_id` references staff with role `driver`. Assignments are append-only; release instead of editing. Sandbox auth remains `X-Role`/`X-Actor`, not production OIDC.
 
 `POST /v1/device/location` fields include `event_id`, `vehicle_id`, `trip_id`, `latitude`, `longitude`, `timestamp`, `received_at`, `accuracy_meters`, `speed_meters_per_second`, `heading_degrees`, `odometer`, `sequence`, `source`, `device_id`, `raw`. Duplicate event returns `inserted=false`; older event doesn't replace newer current. `stale_after_seconds`; output `tracking_status`, `last_updated`, `stale`, `source`, `accuracy`, `speed`, `heading`, `trip`, `route`, `occupancy`, `conditional ETA if implemented`, `unknown`. `not_found`, `no_live_data`, `offline`, `stale`, `no_data`, `no_active_trip`. No invented last + location + speed + heading + accuracy + ETA + occupancy + route.
 

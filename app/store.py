@@ -78,6 +78,39 @@ CREATE TABLE IF NOT EXISTS vehicle_aliases (
     UNIQUE(alias_kind, alias_normalized)
 );
 
+CREATE TABLE IF NOT EXISTS staff (
+    staff_id TEXT PRIMARY KEY,
+    full_name TEXT NOT NULL,
+    employee_number TEXT,
+    employee_number_normalized TEXT UNIQUE,
+    role TEXT NOT NULL DEFAULT 'conductor',
+    phone TEXT,
+    license_number TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_staff_role ON staff(role, status);
+CREATE INDEX IF NOT EXISTS idx_staff_name ON staff(full_name);
+
+CREATE TABLE IF NOT EXISTS trip_assignments (
+    assignment_id TEXT PRIMARY KEY,
+    trip_id TEXT NOT NULL,
+    vehicle_id TEXT NOT NULL REFERENCES vehicles(vehicle_id),
+    conductor_id TEXT,
+    driver_id TEXT,
+    assignment_type TEXT NOT NULL DEFAULT 'scheduled',
+    status TEXT NOT NULL DEFAULT 'assigned',
+    assigned_at TEXT NOT NULL,
+    released_at TEXT,
+    assigned_by TEXT,
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assignment_trip ON trip_assignments(trip_id, status);
+CREATE INDEX IF NOT EXISTS idx_assignment_vehicle ON trip_assignments(vehicle_id, status);
+
 CREATE TABLE IF NOT EXISTS trips (
     trip_id TEXT PRIMARY KEY,
     vehicle_id TEXT NOT NULL REFERENCES vehicles(vehicle_id),
@@ -769,6 +802,10 @@ SENSITIVE_ROLES = {"mechanic", "fleet_manager", "finance", "auditor", "admin"}
 FINANCE_ROLES = {"finance", "auditor", "admin"}
 MAINTENANCE_ROLES = {"mechanic", "fleet_manager", "finance", "auditor", "admin"}
 CONDUCTOR_ROLES = {"conductor", "fleet_manager", "admin"}
+VEHICLE_STATUSES = {"available", "in_service", "maintenance", "retired"}
+STAFF_ROLES = {"conductor", "driver", "dispatcher", "mechanic", "fleet_manager", "finance", "auditor"}
+STAFF_STATUSES = {"active", "on_leave", "inactive"}
+ASSIGNMENT_TYPES = {"scheduled", "actual"}
 
 
 class Store:
@@ -1094,6 +1131,241 @@ class Store:
                 ).fetchone()
                 row = alias
         return dict(row) if row else None
+
+    def set_vehicle_status(self, vehicle_id: str, status: str, *, actor: str = "fleet-test") -> dict[str, Any]:
+        if status not in VEHICLE_STATUSES:
+            raise ValueError("invalid vehicle status")
+        self.get_vehicle(vehicle_id)
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute("UPDATE vehicles SET status=?,updated_at=? WHERE vehicle_id=?", (status, now, vehicle_id))
+        result = self.get_vehicle(vehicle_id)
+        self.audit("vehicle.status", actor=actor, payload={"status": status}, vehicle_id=vehicle_id)
+        return result
+
+    # ---------- registry: staff ----------
+    def register_staff(
+        self,
+        *,
+        full_name: str,
+        role: str = "conductor",
+        employee_number: str | None = None,
+        phone: str | None = None,
+        license_number: str | None = None,
+        status: str = "active",
+        staff_id: str | None = None,
+        actor: str = "fleet-test",
+    ) -> dict[str, Any]:
+        full_name = (full_name or "").strip()
+        if not full_name:
+            raise ValueError("full_name is required")
+        if role not in STAFF_ROLES:
+            raise ValueError("invalid staff role")
+        if status not in STAFF_STATUSES:
+            raise ValueError("invalid staff status")
+        staff_id = staff_id or new_id("staff")
+        employee_number = (employee_number or "").strip() or None
+        normalized_employee = normalize_alias(employee_number) if employee_number else None
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            if normalized_employee:
+                existing = conn.execute(
+                    "SELECT staff_id FROM staff WHERE employee_number_normalized=?", (normalized_employee,)
+                ).fetchone()
+                if existing:
+                    raise RuntimeError("employee_number already exists")
+            conn.execute(
+                """
+                INSERT INTO staff(
+                    staff_id,full_name,employee_number,employee_number_normalized,role,
+                    phone,license_number,status,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    staff_id,
+                    full_name,
+                    employee_number,
+                    normalized_employee,
+                    role,
+                    phone,
+                    license_number,
+                    status,
+                    now,
+                    now,
+                ),
+            )
+        result = self.get_staff(staff_id)
+        self.audit("staff.registered", actor=actor, payload=result)
+        return result
+
+    def get_staff(self, staff_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
+        if not row:
+            raise KeyError("staff not found")
+        return dict(row)
+
+    def list_staff(self, *, role: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+        query = "SELECT * FROM staff WHERE 1=1"
+        params: list[Any] = []
+        if role:
+            query += " AND role=?"
+            params.append(role)
+        if status:
+            query += " AND status=?"
+            params.append(status)
+        query += " ORDER BY full_name"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_staff_status(self, staff_id: str, status: str, *, actor: str = "fleet-test") -> dict[str, Any]:
+        if status not in STAFF_STATUSES:
+            raise ValueError("invalid staff status")
+        self.get_staff(staff_id)
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute("UPDATE staff SET status=?,updated_at=? WHERE staff_id=?", (status, now, staff_id))
+        result = self.get_staff(staff_id)
+        self.audit("staff.status_changed", actor=actor, payload={"status": status, "staff_id": staff_id})
+        return result
+
+    # ---------- registry: trip assignments ----------
+    def create_assignment(
+        self,
+        *,
+        trip_id: str,
+        vehicle_id: str,
+        conductor_id: str | None = None,
+        driver_id: str | None = None,
+        assignment_type: str = "scheduled",
+        notes: str | None = None,
+        assignment_id: str | None = None,
+        actor: str = "dispatcher-test",
+    ) -> dict[str, Any]:
+        if not trip_id:
+            raise ValueError("trip_id is required")
+        if assignment_type not in ASSIGNMENT_TYPES:
+            raise ValueError("invalid assignment_type")
+        self.get_vehicle(vehicle_id)
+        with self.connect() as conn:
+            if assignment_type == "scheduled":
+                scheduled = conn.execute("SELECT * FROM scheduled_trips WHERE trip_id=?", (trip_id,)).fetchone()
+                if not scheduled:
+                    raise KeyError("scheduled trip not found")
+                if scheduled["vehicle_id"] and scheduled["vehicle_id"] != vehicle_id:
+                    raise ValueError("vehicle does not match the scheduled trip")
+            else:
+                actual = conn.execute("SELECT * FROM trips WHERE trip_id=?", (trip_id,)).fetchone()
+                if not actual:
+                    raise KeyError("trip not found")
+                if actual["vehicle_id"] != vehicle_id:
+                    raise ValueError("vehicle does not match the trip")
+        if conductor_id:
+            conductor = self.get_staff(conductor_id)
+            if conductor["role"] != "conductor":
+                raise ValueError("conductor_id must reference staff with role conductor")
+        if driver_id:
+            driver = self.get_staff(driver_id)
+            if driver["role"] != "driver":
+                raise ValueError("driver_id must reference staff with role driver")
+        assignment_id = assignment_id or new_id("assignment")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            active = conn.execute(
+                "SELECT assignment_id FROM trip_assignments WHERE trip_id=? AND status IN ('assigned','active')",
+                (trip_id,),
+            ).fetchone()
+            if active:
+                raise RuntimeError("trip already has an active assignment")
+            conn.execute(
+                """
+                INSERT INTO trip_assignments(
+                    assignment_id,trip_id,vehicle_id,conductor_id,driver_id,assignment_type,
+                    status,assigned_at,assigned_by,notes,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    assignment_id,
+                    trip_id,
+                    vehicle_id,
+                    conductor_id,
+                    driver_id,
+                    assignment_type,
+                    "assigned",
+                    now,
+                    actor,
+                    notes,
+                    now,
+                    now,
+                ),
+            )
+        result = self.get_assignment(assignment_id)
+        self.audit(
+            "trip.assignment_created",
+            actor=actor,
+            payload={k: result.get(k) for k in ("assignment_id", "trip_id", "conductor_id", "driver_id")},
+            vehicle_id=vehicle_id,
+        )
+        return result
+
+    def get_assignment(self, assignment_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute(self._ASSIGNMENT_QUERY + " WHERE a.assignment_id=?", (assignment_id,)).fetchone()
+        if not row:
+            raise KeyError("assignment not found")
+        return dict(row)
+
+    def list_assignments(
+        self, *, trip_id: str | None = None, vehicle_id: str | None = None, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        query = self._ASSIGNMENT_QUERY + " WHERE 1=1"
+        params: list[Any] = []
+        if trip_id:
+            query += " AND a.trip_id=?"
+            params.append(trip_id)
+        if vehicle_id:
+            query += " AND a.vehicle_id=?"
+            params.append(vehicle_id)
+        if status:
+            query += " AND a.status=?"
+            params.append(status)
+        query += " ORDER BY a.assigned_at DESC"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def release_assignment(self, assignment_id: str, *, actor: str = "dispatcher-test") -> dict[str, Any]:
+        assignment = self.get_assignment(assignment_id)
+        if assignment["status"] in {"released", "completed"}:
+            raise RuntimeError("assignment is already closed")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                "UPDATE trip_assignments SET status='released',released_at=?,updated_at=? WHERE assignment_id=?",
+                (now, now, assignment_id),
+            )
+        result = self.get_assignment(assignment_id)
+        self.audit(
+            "trip.assignment_released",
+            actor=actor,
+            payload={"assignment_id": assignment_id, "trip_id": result.get("trip_id")},
+            vehicle_id=result.get("vehicle_id"),
+        )
+        return result
+
+    _ASSIGNMENT_QUERY = """
+        SELECT a.*, v.bus_number, v.plate_number, v.fleet_number,
+               c.full_name AS conductor_name, c.employee_number AS conductor_employee_number,
+               d.full_name AS driver_name, d.employee_number AS driver_employee_number,
+               s.origin AS scheduled_origin, s.destination AS scheduled_destination,
+               s.scheduled_start AS scheduled_trip_start
+        FROM trip_assignments a
+        LEFT JOIN vehicles v ON v.vehicle_id=a.vehicle_id
+        LEFT JOIN staff c ON c.staff_id=a.conductor_id
+        LEFT JOIN staff d ON d.staff_id=a.driver_id
+        LEFT JOIN scheduled_trips s ON s.trip_id=a.trip_id
+    """
 
     def record_location(
         self,

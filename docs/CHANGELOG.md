@@ -1,5 +1,15 @@
 # Changelog
 
+## Fleet Registry + ID management — 2026-12-15
+
+- New admin **Registry** section with tabs: Buses, People, Scheduled Trips, Assignments.
+- Backend-assigned read-only system IDs: `vehicle_id`, `staff_id`, `scheduled-trip-*`, `assignment_id`; business keys stay editable/enterable.
+- New `staff` table + `/v1/staff` create/list/get/status endpoints with unique employee numbers and role validation.
+- New `trip_assignments` table + `/v1/assignments` create/list/get/release endpoints; one active assignment per trip; conductor/driver roles validated; vehicle must match the trip.
+- Bus status endpoint + UI status controls; vehicle statuses `available`, `in_service`, `maintenance`, `retired`.
+- Appended registry UI + tables + responsive tweaks; sandbox auth unchanged (`X-Role`/`X-Actor`, not production OIDC).
+- 31 automated tests + synthetic end-to-end registry demo in the sandbox UI.
+
 ## Customer booking redesign — 2026-12-08
 
 - Reference style scheduled booking + query + trip + seat + payment + QR + booking management.

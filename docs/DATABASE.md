@@ -11,6 +11,7 @@ SQLite `sandbox.db`, disposable, transactional, foreign keys + busy timeout + th
 ```text
 events processed_events outbox-ready audit corrections (event + stopover_corrections + service correction fields + report corrections + journal reversal)
 vehicles vehicle_aliases vehicle_current_location location_events trips stopovers
+staff trip_assignments
 conductor_remittances fuel_records odometer_readings
 maintenance_components service_events work_orders invoices
 ledger_accounts journals journal_lines accounting_periods
@@ -19,6 +20,8 @@ reports
 ```
 
 `stopover_corrections` original + corrected + reason + evidence + actor + approval + version. `events` original + corrected source event both remain; correction event references original + source + reason + evidence + version. `journals` original + reversal both remain; `journals` lines aren't edited. `stopovers` current projection can be corrected but original event + correction source + audit remain; rebuild derived from raw + corrected + version. `reports` original version + reviewed version remain; no silent overwrite.
+
+`staff` holds people with backend-assigned `staff_id` (UUID) and optional unique `employee_number`; `role` distinguishes conductor + driver + mechanic + dispatcher + fleet manager + finance + auditor. `trip_assignments` is an append-only assignment record linking `trip_id` + `vehicle_id` + `conductor_id` + `driver_id`; one active assignment per trip, released instead of edited. `vehicle_id` and `staff_id` remain the only internal references; bus_number, fleet_number, plate_number, and employee_number are business keys that can change.
 
 ## PostgreSQL + PostGIS production migration
 
@@ -39,6 +42,7 @@ JSONB raw + evidence + payload + schema + version + migration + backup + restore
 ```text
 events(event_id UNIQUE); events(event_type,occurred_at); events(trip_id,occurred_at); events(vehicle_id,occurred_at); events(stopover_id); events(correlation_id); processed_events(consumer,event_id UNIQUE)
 vehicles(bus_number_normalized UNIQUE per tenant); vehicle_aliases(kind,alias_normalized UNIQUE per tenant); vehicles(status); vehicles(location)
+staff(role,status); staff(full_name); staff(employee_number_normalized UNIQUE per tenant); trip_assignments(trip_id,status); trip_assignments(vehicle_id,status)
 location_events(vehicle_id,timestamp); location_events(trip_id,timestamp); location_events(vehicle_id,sequence); location_events(timestamp); current(vehicle_id); GiST location
 trips(vehicle_id,started_at); trips(trip_id); trips(conductor_id,started_at); trips(status); trip assignment
 stopovers(trip_id,start_time); stopovers(trip_id,stopover_sequence); stopovers(location); stopovers(stopover_type); stopover_corrections(stopover_id,created_at)

@@ -6,7 +6,7 @@
 apps/customer    reference style booking + origin + destination + date + search + trip + fare + bus + trip code + seat + pickup + dropoff + total + passenger + sandbox payment + QR + booking + cancellation + reissue + tracking + provincial + conditional scheduled + unknown + disclaimer; see CUSTOMER_BOOKING.md
 apps/conductor   dependency-free responsive conductor + trip + random stopover + GPS + headcount + revenue + correction + QR + remittance + reconciliation + efficiency + cost + AI + safety + review
 apps/maintenance separate maintenance tablet + efficiency + financial + service + inspection + component + tire + brake + mechanical + fuel + invoice + payment + approval + AI + correction + reconciliation + audit + conditional + unknown
-apps/admin       operator + dispatcher + fleet + finance + auditor + tracking + stopover + scheduled + accounting + events + corrections + version + reconciliation + audit + evidence
+apps/admin       operator + dispatcher + fleet + finance + auditor + registry + buses + staff + scheduled + assignments + read-only system id + business key + tracking + stopover + scheduled + accounting + events + corrections + version + reconciliation + audit + evidence
 ```
 
 Served by FastAPI at `/customer`, `/conductor`, `/maintenance`, `/admin`. No JS framework required in sandbox. **Accessibility basics** labels + semantic + keyboard + focus + live + responsive + unknown + non-map list + no hidden instructions + no invented; full WCAG + browser + screen reader + keyboard + contrast + touch + localization + accessibility + mobile + tablet test pending. **No raw secrets + payment + production + PII** in bundle + source + logs + events + AI.
