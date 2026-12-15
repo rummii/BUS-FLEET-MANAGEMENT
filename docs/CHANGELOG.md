@@ -1,5 +1,23 @@
 # Changelog
 
+## Human-readable assistive AI report — 2026-12-16
+
+- New `GET /v1/trips/{trip_id}/ai-report/readable` returning a human-readable projection of the assistive AI trip draft: labelled sections (Trip, Distance and GPS, Passengers and cash, Trip cost, Financial controls), stopovers table, plain-language findings with severities, recommendations and conditional causes, evidence + review status, and `raw` with the untouched machine record. New `build_ai_trip_report()` shaper in `app/reporting.py`.
+- Admin **AI Report** section now renders the readable projection instead of dumping raw JSON, with the raw record and reading notes behind toggles and the assistive disclaimer at the bottom.
+- Same honesty rules as Trip Detail: missing values read as "Not recorded", never zero; GPS is the only distance source of record with the odometer pair as cross-check; drafts are conditional and not conclusions.
+- 44 automated tests.
+
+## Readable trip report + GPS distance of record — 2026-12-15
+
+- New `GET /v1/trips/{trip_id}/report` returning a presentation-ready report: `headline`, `status`, `sections[]` with labelled `items[]` (`label`, `display`, `value`, `status`, `hint`), plain-language `findings[]`, `unknowns[]`, `notes[]`, and `raw` records. New module `app/reporting.py`; shaping is a pure function, covered by tests.
+- Admin **Trip Detail** now renders that report instead of dumping raw JSON: labelled sections, human dates/durations/money, a findings list at the top, and raw records collapsed behind “Technical details (raw records)”. Missing values read as “Not recorded”, never `null`/zero.
+- Distance source changed to **GPS only**. `trip_efficiency` prefers the GPS trace, reports `distance_source: gps` only with two or more usable fixes, and exposes `gps_point_count`, `gps_coverage_ratio`, `gps_largest_gap_seconds`, `gps_skipped_point_count`, `gps_low_accuracy_point_count`. A manual `odometer_start`/`odometer_end` pair is returned as `odometer_cross_check_km` and is no longer authoritative.
+- `gps_trace_summary` added to `app/domain.py`: straight-line haversine, one fix yields unknown distance rather than zero, unusable coordinates are counted and skipped.
+- Findings flag implausible record durations (a sub-minute seed trip), missing GPS, sparse coverage, missing headcount, missing revenue, and reconciliation mismatches.
+- Fixed sub-minute durations being truncated to `0 s`, and the bus column showing a raw UUID instead of the bus number.
+- Narrow-screen layout now scrolls with the document; the admin sidebar no longer caps the content to a ~295 px inner scroller.
+- 41 automated tests.
+
 ## Fleet Registry + ID management — 2026-12-15
 
 - New admin **Registry** section with tabs: Buses, People, Scheduled Trips, Assignments.

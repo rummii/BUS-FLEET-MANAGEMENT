@@ -3,7 +3,7 @@
 ## Measurements + labels
 
 ```text
-Distance       validated odometer + GPS + route + operator; source + accuracy + verified + corrected + conditional + unknown
+Distance       GPS trace only; straight-line haversine, no road map matching; coverage + gaps + fix count exposed; odometer pair kept as cross-check only; unknown when fewer than two usable fixes
 Duration       trip + moving + idle + stopover + scheduled + actual + verified + conditional + unknown
 Stopovers      random + scheduled + traffic + passenger + conductor + other + duration + location + accuracy + verified + conditional + unknown + mismatch + source
 Driving        speed + acceleration + harsh acceleration + harsh braking + cornering + speeding + idle + stop-start + route; measured + inferred + accuracy + calibration + verified + unknown

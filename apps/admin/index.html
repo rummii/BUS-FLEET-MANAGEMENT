@@ -218,9 +218,9 @@ if (!sessionStorage.getItem('admin_auth')) {
 
     <!-- Section: Trip Detail (review only) -->
     <section id="section-trip-detail" class="content-section">
-      <div class="section-header"><h2>Trip Detail — Review</h2><p class="section-hint">Review trip state, APC counts, and cash handovers. Closing and handover approval have their own sections.</p></div>
+      <div class="section-header"><h2>Trip Detail — Review</h2><p class="section-hint">A plain-language report for one trip. Distance comes from the GPS trace only; anything that was never recorded is shown as “Not recorded”, never as zero. Cash and count figures are conductor-reported until they are reconciled.</p></div>
       <form id="trip-detail-form">
-        <label>Trip ID <input id="td-trip-id" required></label>
+        <label>Trip ID <input id="td-trip-id" required placeholder="trip-…"></label>
         <button type="button" id="load-trip-detail">Load Trip Detail</button>
       </form>
       <div id="trip-detail-output" class="result"></div>

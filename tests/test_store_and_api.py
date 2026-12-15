@@ -68,8 +68,11 @@ def test_random_stopover_reconciliation_efficiency_cost_and_remittance(tmp_path:
     assert reconciliation["human_review_required"]
 
     efficiency = store.trip_efficiency(trip["trip_id"])
-    assert efficiency["distance_km"] == 10
-    assert efficiency["distance_source"] == "odometer"
+    # GPS is the only distance source of record; a manual odometer pair is a cross-check.
+    assert efficiency["distance_km"] is None
+    assert efficiency["distance_source"] == "unknown"
+    assert efficiency["odometer_cross_check_km"] == 10
+    assert efficiency["gps_point_count"] == 0
     assert efficiency["revenue_minor"] == 300
     assert efficiency["conditional"] is True
 

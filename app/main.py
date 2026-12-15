@@ -438,6 +438,16 @@ def trip_reconciliation(trip_id: str) -> dict[str, Any]:
     return store.trip_reconciliation(trip_id)
 
 
+@app.get("/v1/trips/{trip_id}/report")
+def trip_report(trip_id: str, currency: str = "PHP") -> dict[str, Any]:
+    """Human-readable trip report; `raw` keeps the machine records for audit.
+
+    Sandbox read endpoint, matching the other trip read routes. Production requires OIDC,
+    operator-scoped access, and a signed immutable report snapshot.
+    """
+    return store.trip_report(trip_id, currency=currency)
+
+
 @app.post("/v1/trips/{trip_id}/remittance")
 def trip_remittance(trip_id: str, payload: ConductorRemittanceIn, request: Request) -> dict[str, Any]:
     user = require_role(request, CONDUCTOR_ROLES | {"finance"})
@@ -1382,6 +1392,18 @@ def ai_assist(payload: dict[str, Any], request: Request) -> dict[str, Any]:
 @app.post("/v1/trips/{trip_id}/ai-report")
 def trip_ai_report(trip_id: str, request: Request) -> dict[str, Any]:
     return LocalEvidenceBoundAI(store).trip_report(trip_id)
+
+
+@app.get("/v1/trips/{trip_id}/ai-report/readable")
+def trip_ai_report_readable(trip_id: str, currency: str = "PHP") -> dict[str, Any]:
+    """Human-readable projection of the assistive AI trip draft; `raw` keeps the machine record for audit.
+
+    Sandbox read endpoint, matching the other trip read routes. Production requires OIDC,
+    operator-scoped access, and a signed immutable report snapshot.
+    """
+    from .reporting import build_ai_trip_report
+
+    return build_ai_trip_report(LocalEvidenceBoundAI(store).trip_report(trip_id), currency=currency)
 
 
 @app.post("/v1/trips/{trip_id}/audit-report/draft")

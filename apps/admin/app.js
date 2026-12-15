@@ -503,27 +503,226 @@ function initTrips() {
 registerSection('section-trips', initTrips);
 
 // ============================================================================
-// Trip Detail (review)
+// Trip Detail (review) — human-readable report + raw records on demand
 // ============================================================================
+function reportItem(item) {
+  const status = item.status || 'ok';
+  return '<div class="report-item status-' + escapeHtml(status) + '">' +
+    '<dt>' + escapeHtml(item.label) + '</dt>' +
+    '<dd><span class="report-value">' + escapeHtml(item.display) + '</span>' +
+    (item.hint ? '<span class="report-hint">' + escapeHtml(item.hint) + '</span>' : '') +
+    '</dd></div>';
+}
+
+function renderTripReport(report) {
+  if (!report || !Array.isArray(report.sections)) {
+    return '<p class="unknown">No report was returned for this trip.</p>';
+  }
+  const findings = (report.findings || []).length
+    ? '<ul class="report-findings">' + report.findings.map(f =>
+        '<li class="finding severity-' + escapeHtml(f.severity) + '">' + escapeHtml(f.message) + '</li>'
+      ).join('') + '</ul>'
+    : '<p class="unknown">No findings.</p>';
+  const sections = report.sections.map(section =>
+    '<section class="report-section">' +
+      '<h4>' + escapeHtml(section.title) + '</h4>' +
+      '<dl class="report-grid">' + section.items.map(reportItem).join('') + '</dl>' +
+    '</section>'
+  ).join('');
+  const notes = (report.notes || []).length
+    ? '<ul class="report-notes">' + report.notes.map(n => '<li>' + escapeHtml(n) + '</li>').join('') + '</ul>'
+    : '';
+  return '<div class="report">' +
+    '<p class="report-headline">' + escapeHtml(report.headline) + '</p>' +
+    '<h3 class="report-subheading">What this record says</h3>' +
+    findings +
+    sections +
+    '<details class="report-raw"><summary>Technical details (raw records)</summary>' +
+      '<pre>' + escapeHtml(JSON.stringify(report.raw, null, 2)) + '</pre>' +
+    '</details>' +
+    '<details class="report-raw"><summary>Reading notes</summary>' + notes + '</details>' +
+  '</div>';
+}
+
+function humaniseKey(key) {
+  const text = String(key).replace(/_/g, ' ').trim();
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function aiItem(label, value, hint) {
+  const text = value == null || value === '' ? 'Not recorded' : String(value);
+  return '<div class="report-item">' +
+    '<dt>' + escapeHtml(label) + '</dt>' +
+    '<dd><span class="report-value">' + escapeHtml(text) + '</span>' +
+    (hint ? '<span class="report-hint">' + escapeHtml(hint) + '</span>' : '') +
+    '</dd></div>';
+}
+
+function renderAIStopovers(stopovers) {
+  if (!Array.isArray(stopovers) || !stopovers.length) {
+    return '<p class="unknown">No stopovers recorded for this trip.</p>';
+  }
+  const rows = stopovers.map(function (s) {
+    return '<tr>' +
+      '<td>' + escapeHtml(s.sequence == null ? 'Not recorded' : s.sequence) + '</td>' +
+      '<td>' + escapeHtml(formatDateTime(s.started)) + '</td>' +
+      '<td>' + escapeHtml(formatDateTime(s.ended)) + '</td>' +
+      '<td>' + escapeHtml(formatDurationSecs(s.duration)) + '</td>' +
+      '<td>' + escapeHtml(s.location) + '</td>' +
+      '<td>' + escapeHtml(s.boarding == null ? 'Not recorded' : s.boarding) + '</td>' +
+      '<td>' + escapeHtml(s.alighting == null ? 'Not recorded' : s.alighting) + '</td>' +
+      '<td>' + escapeHtml(s.paying == null ? 'Not recorded' : s.paying) + '</td>' +
+      '<td>' + escapeHtml(s.free == null ? 'Not recorded' : s.free) + '</td>' +
+      '<td>' + escapeHtml(s.revenue) + '</td>' +
+      '<td>' + escapeHtml(s.confirmed) + '</td>' +
+      '<td>' + escapeHtml(s.conditional) + '</td>' +
+      '<td>' + escapeHtml(s.evidence_count) + '</td>' +
+      '<td>' + escapeHtml(s.review_status) + '</td>' +
+      '</tr>';
+  }).join('');
+  return '<div class="table-scroll"><table class="data-table"><thead><tr>' +
+    '<th>Seq</th><th>Started</th><th>Ended</th><th>Duration</th><th>Location</th>' +
+    '<th>Boarding</th><th>Alighting</th><th>Paying</th><th>Free</th><th>Revenue</th>' +
+    '<th>Confirmed</th><th>Conditional</th><th>Evidence</th><th>Review</th>' +
+    '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+}
+
+function formatDateTime(value) {
+  if (!value) return 'Not recorded';
+  try {
+    const d = new Date(value.replace(' ', 'T').replace('Z', '') + (value.endsWith('Z') ? '' : 'Z'));
+    if (isNaN(d.getTime())) return 'Not recorded';
+    return d.getUTCDate() + ' ' + ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getUTCMonth()] + ' ' +
+      d.getUTCFullYear() + ', ' + ((d.getUTCHours() % 12) || 12) + ':' + String(d.getUTCMinutes()).padStart(2, '0') +
+      (d.getUTCHours() < 12 ? ' AM' : ' PM') + ' UTC';
+  } catch (e) { return 'Not recorded'; }
+}
+
+function formatDurationSecs(seconds) {
+  if (seconds == null) return 'Not recorded';
+  const total = Number(seconds);
+  if (total < 1) return total.toFixed(1) + ' s';
+  const whole = Math.round(total);
+  if (whole < 60) return whole + ' s';
+  const minutes = Math.floor(whole / 60), secs = whole % 60;
+  if (minutes < 60) return secs ? minutes + ' min ' + secs + ' s' : minutes + ' min';
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  return hours + ' h ' + (mins ? mins + ' min' : '');
+}
+
+function renderAIReport(report) {
+  if (!report || !Array.isArray(report.sections)) {
+    return '<p class="unknown">No AI report was returned for this trip.</p>';
+  }
+  const findings = (report.findings || []).length
+    ? '<ul class="report-findings">' + report.findings.map(f =>
+        '<li class="finding severity-' + escapeHtml(f.severity) + '">' + escapeHtml(f.message) + '</li>'
+      ).join('') + '</ul>'
+    : '<p class="unknown">No findings.</p>';
+  const sections = report.sections.map(section =>
+    '<section class="report-section">' +
+      '<h4>' + escapeHtml(section.title) + '</h4>' +
+      '<dl class="report-grid">' + section.items.map(function (item) {
+        return '<dt>' + escapeHtml(item.label) + '</dt>' +
+          '<dd><span class="report-value">' + escapeHtml(item.display || (item.value == null ? 'Not recorded' : item.value)) + '</span>' +
+          (item.hint ? '<span class="report-hint">' + escapeHtml(item.hint) + '</span>' : '') +
+          '</dd>';
+      }).join('') + '</dl>' +
+    '</section>'
+  ).join('');
+  const notes = (report.notes || []).length
+    ? '<ul class="report-notes">' + report.notes.map(n => '<li>' + escapeHtml(n) + '</li>').join('') + '</ul>'
+    : '';
+  const recommendations = (report.recommendations || []).length
+    ? '<h4>Recommendations (conditional — verify before acting)</h4><ul>' +
+      report.recommendations.map(function (r) {
+        return '<li>' + escapeHtml(r.action || r.recommendation || humaniseKey(r)) +
+          ' <span class="report-hint">(' + escapeHtml(r.priority || 'normal') + ', evidence required: ' +
+          escapeHtml(String(r.evidence_required)) + ')</span></li>';
+      }).join('') + '</ul>'
+    : '';
+  const causes = (report.conditional_causes || []).length
+    ? '<h4>Conditional causes (investigate, not conclusions)</h4><ul>' +
+      report.conditional_causes.map(function (c) {
+        return '<li><b>' + escapeHtml(c.flag) + '</b>: ' + escapeHtml(c.conditional_cause) +
+          ' <span class="report-hint">(evidence required: ' + escapeHtml(String(c.evidence_required)) + ')</span></li>';
+      }).join('') + '</ul>'
+    : '';
+  const audit = (report.audit_questions || []).length
+    ? '<h4>Audit questions</h4><ul>' + report.audit_questions.map(q => '<li>' + escapeHtml(q) + '</li>').join('') + '</ul>'
+    : '';
+  const review = report.review || {};
+  const evidence = report.evidence || {};
+  return '<div class="report">' +
+    '<p class="report-headline">' + escapeHtml(report.headline) + '</p>' +
+    '<p class="report-subheading">' + escapeHtml(report.status.label) +
+    ' · Report ' + escapeHtml(report.report_id || 'Not recorded') + ' · version ' + escapeHtml(report.version == null ? 'Not recorded' : report.version) + '</p>' +
+    findings +
+    sections +
+    '<h4>Stopovers</h4>' + renderAIStopovers(report.stopovers) +
+    recommendations + causes + audit +
+    '<dl class="report-grid">' +
+    aiItem('Evidence events listed', evidence.ids && evidence.ids.length, evidence.status) +
+    aiItem('Evidence events verified', evidence.verified_count) +
+    aiItem('Reviewed by', review.reviewed_by) +
+    aiItem('Reviewed at', review.reviewed_at) +
+    aiItem('Corrections', review.corrections_count) +
+    '</dl>' +
+    '<details class="report-raw"><summary>Technical details (raw AI record)</summary>' +
+      '<pre>' + escapeHtml(JSON.stringify(report.raw, null, 2)) + '</pre>' +
+    '</details>' +
+    '<details class="report-raw"><summary>Reading notes</summary>' + notes + '</details>' +
+    '<p class="report-hint">' + escapeHtml(report.disclaimer || '') + '</p>' +
+  '</div>';
+}
+
+function renderRecordTable(rows, emptyMessage) {
+  if (!Array.isArray(rows) || !rows.length) {
+    return '<p class="unknown">' + escapeHtml(emptyMessage) + '</p>';
+  }
+  const columns = Object.keys(rows[0]);
+  return '<div class="table-scroll"><table class="data-table"><thead><tr>' +
+    columns.map(c => '<th>' + escapeHtml(humaniseKey(c)) + '</th>').join('') +
+    '</tr></thead><tbody>' +
+    rows.map(row => '<tr>' + columns.map(c => {
+      const value = row[c];
+      const text = value == null ? 'Not recorded'
+        : typeof value === 'object' ? JSON.stringify(value) : String(value);
+      return '<td>' + escapeHtml(text) + '</td>';
+    }).join('') + '</tr>').join('') +
+    '</tbody></table></div>';
+}
+
 function initTripDetail() {
   bind('load-trip-detail', 'click', async () => {
     try {
       const tid = str('td-trip-id');
       if (!tid) { outputError('trip-detail-output', 'Please enter a Trip ID'); return; }
-      const [trip, reconciliation, apc, handovers] = await Promise.all([
-        api('/v1/trips/' + encodeURIComponent(tid)),
-        api('/v1/trips/' + encodeURIComponent(tid) + '/reconciliation').catch(e => ({ error: e.message })),
+      localStorage.setItem('admin_last_trip_id', tid);
+      const [report, apc, handovers] = await Promise.all([
+        api('/v1/trips/' + encodeURIComponent(tid) + '/report'),
         api('/v1/trips/' + encodeURIComponent(tid) + '/apc-counts').catch(e => ({ error: e.message })),
         api('/v1/trips/' + encodeURIComponent(tid) + '/cash-handovers').catch(e => ({ error: e.message }))
       ]);
-      output('trip-detail-output', { trip, reconciliation });
-      output('apc-counts', apc && apc.error ? { error: apc.error } : { count: apc.count, apc_counts: apc.apc_counts });
-      output('cash-handovers', handovers && handovers.error ? { error: handovers.error } : { count: handovers.count, cash_handovers: handovers.cash_handovers });
+      outputHtml('trip-detail-output', renderTripReport(report));
+      outputHtml('apc-counts', apc && apc.error
+        ? '<p class="unknown">Could not load: ' + escapeHtml(apc.error) + '</p>'
+        : renderRecordTable(apc && apc.apc_counts, 'No APC counts on file for this trip.'));
+      outputHtml('cash-handovers', handovers && handovers.error
+        ? '<p class="unknown">Could not load: ' + escapeHtml(handovers.error) + '</p>'
+        : renderRecordTable(handovers && handovers.cash_handovers, 'No cash handovers on file for this trip.'));
     } catch (err) {
       localStorage.setItem('admin_last_trip_id', str('td-trip-id') || '');
       outputError('trip-detail-output', err.message);
     }
   });
+
+  const lastTrip = localStorage.getItem('admin_last_trip_id');
+  if (lastTrip) {
+    const input = document.getElementById('td-trip-id');
+    if (input && !input.value) input.value = lastTrip;
+  }
 }
 registerSection('section-trip-detail', initTripDetail);
 
@@ -647,15 +846,19 @@ function initAIReport() {
     try {
       const tid = str('ai-trip-id');
       if (!tid) { outputError('ai-report-output', 'Please enter a Trip ID'); return; }
-      const result = await api('/v1/trips/' + encodeURIComponent(tid) + '/ai-report', {
-        method: 'POST',
-        body: JSON.stringify({})
-      });
-      output('ai-report-output', result);
+      localStorage.setItem('admin_last_trip_id', tid);
+      const result = await api('/v1/trips/' + encodeURIComponent(tid) + '/ai-report/readable');
+      outputHtml('ai-report-output', renderAIReport(result));
     } catch (err) {
       outputError('ai-report-output', err.message);
     }
   });
+
+  const lastTrip = localStorage.getItem('admin_last_trip_id');
+  if (lastTrip) {
+    const input = document.getElementById('ai-trip-id');
+    if (input && !input.value) input.value = lastTrip;
+  }
 }
 registerSection('section-ai-report', initAIReport);
 

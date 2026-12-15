@@ -10,6 +10,7 @@
 - FastAPI modular backend with immutable versioned event log + audit + corrections + replayable derived read models
 - Vehicle + bus-number/alias registration + live + historical GPS + ordered + deduplicated ingestion + stale/offline/no-data status
 - Fleet **Registry** in the Admin app: buses, people (conductors/drivers), scheduled trips, and assignments; backend-assigned read-only system IDs + human business keys + one active assignment per trip
+- **Trip Detail report**: plain-language sections + findings for one trip, with GPS as the only distance source of record and raw records behind a technical-details toggle
 - Provincial trips + random stops + conductor confirmation/correction + boarding/alighting + occupancy + paying/free + revenue + remittance + reconciliation
 - GPS stopover candidate detector (dwell + displacement + minimum duration) with unknown classification + informal location clustering read model
 - Electronic head count + source-specific reconciliation + no-double-counting + source disagreement + unknown-vs-zero + capacity checks

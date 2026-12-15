@@ -140,6 +140,78 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * r * math.asin(min(1.0, math.sqrt(a)))
 
 
+# Usable fixes for a distance estimate. A fix with a huge reported accuracy (or none at
+# all being reliable) still contributes, but is counted separately so a report can warn.
+GPS_LOW_ACCURACY_METERS = 100.0
+
+
+def gps_trace_summary(locations: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """Distance + coverage from an ordered GPS trace.
+
+    GPS is the authoritative distance source for a trip. The sandbox uses straight-line
+    haversine between consecutive fixes: no road map matching, no outlier removal beyond
+    skipping fixes without usable coordinates. A single fix cannot prove movement, so
+    one point yields an unknown distance rather than a zero.
+    """
+    usable: list[tuple[str | None, float, float, float | None]] = []
+    skipped = 0
+    for sample in locations:
+        try:
+            latitude = float(sample["latitude"])
+            longitude = float(sample["longitude"])
+        except (KeyError, TypeError, ValueError):
+            skipped += 1
+            continue
+        if not (-90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0):
+            skipped += 1
+            continue
+        accuracy = sample.get("accuracy_meters")
+        usable.append((sample.get("timestamp"), latitude, longitude, accuracy))
+
+    summary: dict[str, Any] = {
+        "method": "gps_straight_line_haversine",
+        "distance_km": None,
+        "point_count": len(usable),
+        "skipped_point_count": skipped,
+        "low_accuracy_point_count": sum(
+            1 for _, _, _, accuracy in usable
+            if accuracy is None or float(accuracy) > GPS_LOW_ACCURACY_METERS
+        ),
+        "first_fix_at": usable[0][0] if usable else None,
+        "last_fix_at": usable[-1][0] if usable else None,
+        "span_seconds": None,
+        "largest_gap_seconds": None,
+    }
+
+    timestamps: list[datetime] = []
+    for timestamp, _, _, _ in usable:
+        if not timestamp:
+            continue
+        try:
+            timestamps.append(parse_timestamp(str(timestamp)))
+        except ValueError:
+            continue
+    if len(timestamps) >= 2:
+        ordered = sorted(timestamps)
+        summary["span_seconds"] = max(0.0, (ordered[-1] - ordered[0]).total_seconds())
+        gaps = [
+            (later - earlier).total_seconds()
+            for earlier, later in zip(ordered, ordered[1:])
+        ]
+        summary["largest_gap_seconds"] = max(gaps) if gaps else None
+
+    if len(usable) < 2:
+        return summary
+
+    total_m = 0.0
+    previous = usable[0]
+    for current in usable[1:]:
+        total_m += haversine_m(previous[1], previous[2], current[1], current[2])
+        previous = current
+    summary["distance_km"] = total_m / 1000.0
+    return summary
+
+
 # ---------- stopover analysis ----------
 
 def valid_location(sample: dict[str, Any]) -> bool:

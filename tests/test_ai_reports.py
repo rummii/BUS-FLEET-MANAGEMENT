@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+from fastapi.testclient import TestClient
+
+import app.main as main
 from app.ai import DISCLAIMER, LocalEvidenceBoundAI
+from app.reporting import build_ai_trip_report
 from app.store import Store
 
 
@@ -97,3 +102,97 @@ def test_ai_does_not_turn_unknown_into_zero_or_create_verified_savings(tmp_path:
     assert "actual_savings" not in report
     assert not any("verified_savings" in flag for flag in report["unknowns"])
     assert report["financial_controls"]["invoice_verified"] is False
+
+
+def test_ai_trip_report_readable_is_human_readable_and_never_invents_or_zero_fills(tmp_path: Path) -> None:
+    store = Store(tmp_path / "ai-readable.db")
+    vehicle = store.register_vehicle(bus_number="READ-1", capacity=10)
+    trip = store.start_trip(vehicle_id=vehicle["vehicle_id"], conductor_id="c")
+    store.end_trip(trip["trip_id"])
+    # Recorded zero counts stay zero; missing revenue stays unknown.
+    store.add_stopover(
+        trip["trip_id"],
+        start_time="2026-12-08T12:00:00Z",
+        end_time="2026-12-08T12:01:00Z",
+        boarding=0,
+        alighting=0,
+        paying=0,
+        free=0,
+    )
+    raw = LocalEvidenceBoundAI(store).trip_report(trip["trip_id"])
+    readable = build_ai_trip_report(raw, currency="PHP")
+
+    assert readable["report_id"]
+    assert readable["version"] == 1
+    assert readable["conditional"] is True
+    assert readable["status"]["label"].startswith("Draft")
+    assert readable["disclaimer"] == DISCLAIMER
+    assert "AI draft" in readable["headline"]
+
+    titles = [section["title"] for section in readable["sections"]]
+    assert "Trip" in titles
+    assert "Distance and GPS" in titles
+    assert "Passengers and cash" in titles
+    assert "Trip cost" in titles
+    assert "Financial controls" in titles
+
+    # No raw field names leak into labels, displays, or findings.
+    flat = " ".join(
+        [readable["headline"]]
+        + [item["label"] for section in readable["sections"] for item in section["items"]]
+        + [item.get("display", "") for section in readable["sections"] for item in section["items"]]
+        + [f["message"] for f in readable["findings"]]
+    )
+    assert "conductor_reported_revenue_minor" not in flat
+    assert "revenue_minor_total" not in flat
+    assert "actual_verified_cost_minor" not in flat
+    # The raw block still carries the untouched machine record for audit.
+    assert readable["raw"]["trip_id"] == trip["trip_id"]
+
+    trip_section = next(s for s in readable["sections"] if s["title"] == "Trip")
+    labels = {item["label"] for item in trip_section["items"]}
+    assert "Duration" in labels and "Started" in labels and "Conditional" in labels
+    duration_item = next(i for i in trip_section["items"] if i["label"] == "Duration")
+    assert duration_item["display"] != "Not recorded"
+    assert duration_item["display"].endswith(" s")
+
+    cash_section = next(s for s in readable["sections"] if s["title"] == "Passengers and cash")
+    revenue_item = next(i for i in cash_section["items"] if i["label"].startswith("Cash revenue"))
+    assert revenue_item["display"] == "Not recorded"
+    # A recorded zero count must not be promoted to unknown or dropped.
+    boarding_item = next(i for i in cash_section["items"] if i["label"] == "Boarded")
+    assert boarding_item["display"] == "0"
+
+    controls_section = next(s for s in readable["sections"] if s["title"] == "Financial controls")
+    controls_labels = {item["label"] for item in controls_section["items"]}
+    assert "Ledger posted by AI" in controls_labels and "Approval required" in controls_labels
+
+    assert readable["findings"]
+    assert any(f["code"] == "ai_assistive_draft" for f in readable["findings"])
+    assert any(f["code"] == "missing_revenue" for f in readable["findings"])
+    assert any(f["severity"] == "warning" for f in readable["findings"])
+    assert readable["unknowns"]
+
+
+def test_ai_trip_report_readable_endpoint(tmp_path: Path) -> None:
+    store = Store(tmp_path / "ai-readable-api.db")
+    main.store = store
+    client = TestClient(main.app, raise_server_exceptions=False)
+    vehicle = store.register_vehicle(bus_number="API-READ", capacity=10)
+    trip = store.start_trip(vehicle_id=vehicle["vehicle_id"], conductor_id="c")
+
+    response = client.get(f"/v1/trips/{trip['trip_id']}/ai-report/readable")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["trip_id"] == trip["trip_id"]
+    assert body["sections"]
+    assert body["findings"]
+    assert body["disclaimer"]
+    assert "Not recorded" in str(body)  # missing distance / revenue read as not recorded
+    assert body["raw"]["trip_id"] == trip["trip_id"]
+
+    # End-to-end: each generation saves a new versioned draft; both describe the same trip.
+    draft = client.post(f"/v1/trips/{trip['trip_id']}/ai-report", json={})
+    assert draft.status_code == 200
+    assert draft.json()["trip_id"] == trip["trip_id"]
+    assert draft.json()["review"]["status"] == "draft"

@@ -3634,25 +3634,29 @@ class Store:
         ended_at = trip.get("ended_at")
         duration_seconds = None
         if ended_at:
-            duration_seconds = max(0, int((parse_timestamp(ended_at) - parse_timestamp(trip["started_at"])).total_seconds()))
+            # Keep sub-minute precision so a 0.3 s seed record reads as 0.3 s, not 0 s.
+            duration_seconds = max(
+                0.0,
+                (parse_timestamp(ended_at) - parse_timestamp(trip["started_at"])).total_seconds(),
+            )
+            if duration_seconds >= 60:
+                duration_seconds = int(round(duration_seconds))
         distance_km = None
         distance_source = "unknown"
-        if trip.get("odometer_start") is not None and trip.get("odometer_end") is not None:
-            distance_km = max(0.0, float(trip["odometer_end"]) - float(trip["odometer_start"]))
-            distance_source = "odometer"
-        elif locations:
-            # GPS-derived prototype distance; no road map matching in sandbox.
-            from .domain import haversine_m
+        # GPS is the authoritative distance source. A manually supplied odometer pair is
+        # kept only as a cross-check: nothing in the sandbox captures a verified reading.
+        from .domain import gps_trace_summary
 
-            total_m = 0.0
-            previous = None
-            for location in locations:
-                current = (float(location["latitude"]), float(location["longitude"]))
-                if previous is not None:
-                    total_m += haversine_m(previous[0], previous[1], current[0], current[1])
-                previous = current
-            distance_km = total_m / 1000
+        gps = gps_trace_summary(locations)
+        distance_km = gps["distance_km"]
+        if distance_km is not None:
             distance_source = "gps"
+        odometer_cross_check_km = None
+        if trip.get("odometer_start") is not None and trip.get("odometer_end") is not None:
+            odometer_cross_check_km = max(0.0, float(trip["odometer_end"]) - float(trip["odometer_start"]))
+        gps_coverage_ratio = None
+        if duration_seconds and gps["span_seconds"] is not None and duration_seconds > 0:
+            gps_coverage_ratio = min(1.0, gps["span_seconds"] / duration_seconds)
         return {
             "trip_id": trip_id,
             "vehicle_id": trip["vehicle_id"],
@@ -3660,6 +3664,15 @@ class Store:
             "route": trip.get("route_name"),
             "distance_km": distance_km,
             "distance_source": distance_source,
+            "distance_method": gps["method"] if distance_km is not None else None,
+            "odometer_cross_check_km": odometer_cross_check_km,
+            "gps_point_count": gps["point_count"],
+            "gps_skipped_point_count": gps["skipped_point_count"],
+            "gps_low_accuracy_point_count": gps["low_accuracy_point_count"],
+            "gps_first_fix_at": gps["first_fix_at"],
+            "gps_last_fix_at": gps["last_fix_at"],
+            "gps_largest_gap_seconds": gps["largest_gap_seconds"],
+            "gps_coverage_ratio": gps_coverage_ratio,
             "duration_seconds": duration_seconds,
             "duration_hours": duration_seconds / 3600 if duration_seconds is not None else None,
             "idle_stopover_seconds_included": idle_seconds,
@@ -3681,6 +3694,24 @@ class Store:
             "mismatch_flags": reconciliation.get("mismatch_flags", []),
             "value_type": "measured_reported_inferred_conditional_unknown_separated",
         }
+
+    def trip_report(self, trip_id: str, *, currency: str = "PHP") -> dict[str, Any]:
+        """Human-readable trip report: labelled display values + plain-language findings.
+
+        Presentation shaping lives in `app.reporting`; this method only gathers records.
+        """
+        from .reporting import build_trip_report
+
+        trip = self.get_trip(trip_id)
+        efficiency = self.trip_efficiency(trip_id)
+        reconciliation = self.trip_reconciliation(trip_id)
+        try:
+            vehicle = self.get_vehicle(trip["vehicle_id"])
+        except (KeyError, ValueError):
+            vehicle = None
+        return build_trip_report(
+            trip, efficiency, reconciliation, currency=currency, vehicle=vehicle
+        )
 
     def trip_cost(self, trip_id: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         efficiency = self.trip_efficiency(trip_id)
