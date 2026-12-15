@@ -905,6 +905,64 @@ def list_apc_counts_endpoint(trip_id: str) -> dict[str, Any]:
     return {"trip_id": trip_id, "apc_counts": counts, "count": len(counts)}
 
 
+# ---------- NVR + camera registry + CCTV headcount adapter ----------
+
+@app.post("/v1/nvr")
+def register_nvr(payload: NvrIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.register_nvr(**payload.model_dump(), actor=user)
+
+
+@app.get("/v1/nvr")
+def list_nvrs(status: str | None = None, vehicle_id: str | None = None) -> list[dict[str, Any]]:
+    return store.list_nvrs(status=status, vehicle_id=vehicle_id)
+
+
+@app.post("/v1/nvr/cameras")
+def register_camera(payload: CameraIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.register_camera(**payload.model_dump(), actor=user)
+
+
+@app.get("/v1/nvr/cameras")
+def list_cameras(
+    nvr_id: str | None = None,
+    vehicle_id: str | None = None,
+    status: str | None = None,
+) -> list[dict[str, Any]]:
+    return store.list_cameras(nvr_id=nvr_id, vehicle_id=vehicle_id, status=status)
+
+
+@app.get("/v1/nvr/cameras/{camera_id}")
+def get_camera(camera_id: str) -> dict[str, Any]:
+    return store.get_camera(camera_id)
+
+
+@app.patch("/v1/nvr/cameras/{camera_id}/status")
+def set_camera_status(camera_id: str, payload: CameraStatusIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.set_camera_status(camera_id, payload.status, actor=user)
+
+
+@app.get("/v1/nvr/{nvr_id}")
+def get_nvr(nvr_id: str) -> dict[str, Any]:
+    return store.get_nvr(nvr_id)
+
+
+@app.patch("/v1/nvr/{nvr_id}/status")
+def set_nvr_status(nvr_id: str, payload: NvrStatusIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.set_nvr_status(nvr_id, payload.status, actor=user)
+
+
+@app.post("/v1/trips/{trip_id}/cctv-headcount")
+def record_cctv_headcount(
+    trip_id: str, payload: CctvHeadcountIn, request: Request
+) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator", "conductor"})
+    return store.record_cctv_headcount(trip_id=trip_id, actor=user, **payload.model_dump())
+
+
 # ---------- Cash handover: conductor -> admin ----------
 
 @app.post("/v1/trips/{trip_id}/cash-handover")

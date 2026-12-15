@@ -660,6 +660,54 @@ CREATE TABLE IF NOT EXISTS apc_counts (
 CREATE INDEX IF NOT EXISTS idx_apc_trip ON apc_counts(trip_id, timestamp);
 CREATE INDEX IF NOT EXISTS idx_apc_vehicle ON apc_counts(vehicle_id, timestamp);
 
+CREATE TABLE IF NOT EXISTS nvrs (
+    nvr_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    make TEXT,
+    model TEXT,
+    serial_number TEXT,
+    ip_address TEXT,
+    port INTEGER CHECK(port IS NULL OR port >= 0),
+    rtsp_port INTEGER CHECK(rtsp_port IS NULL OR rtsp_port >= 0),
+    onvif_port INTEGER CHECK(onvif_port IS NULL OR onvif_port >= 0),
+    storage_path TEXT,
+    retention_days INTEGER CHECK(retention_days IS NULL OR retention_days >= 0),
+    storage_total_gb REAL CHECK(storage_total_gb IS NULL OR storage_total_gb >= 0),
+    storage_used_gb REAL CHECK(storage_used_gb IS NULL OR storage_used_gb >= 0),
+    status TEXT NOT NULL DEFAULT 'online',
+    vehicle_id TEXT REFERENCES vehicles(vehicle_id),
+    firmware_version TEXT,
+    last_heartbeat TEXT,
+    last_sync TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_nvr_status ON nvrs(status);
+CREATE INDEX IF NOT EXISTS idx_nvr_vehicle ON nvrs(vehicle_id);
+
+CREATE TABLE IF NOT EXISTS nvr_cameras (
+    camera_id TEXT PRIMARY KEY,
+    nvr_id TEXT NOT NULL REFERENCES nvrs(nvr_id),
+    vehicle_id TEXT NOT NULL REFERENCES vehicles(vehicle_id),
+    name TEXT NOT NULL,
+    position TEXT NOT NULL CHECK(position IN ('doorway','exit','full','narrow')),
+    direction TEXT NOT NULL CHECK(direction IN ('in','out','both')),
+    rtsp_url TEXT,
+    stream_type TEXT CHECK(stream_type IN ('rtsp','mjpeg','hls')),
+    resolution TEXT,
+    fps REAL CHECK(fps IS NULL OR fps >= 0),
+    analytics_enabled INTEGER NOT NULL DEFAULT 0,
+    confidence_threshold REAL CHECK(confidence_threshold IS NULL OR confidence_threshold >= 0 AND confidence_threshold <= 1),
+    status TEXT NOT NULL DEFAULT 'active',
+    last_frame_at TEXT,
+    health_status TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_camera_nvr ON nvr_cameras(nvr_id, status);
+CREATE INDEX IF NOT EXISTS idx_camera_vehicle ON nvr_cameras(vehicle_id, status);
+CREATE INDEX IF NOT EXISTS idx_camera_status ON nvr_cameras(status);
+
 CREATE TABLE IF NOT EXISTS cash_handover_records (
     handover_id TEXT PRIMARY KEY,
     trip_id TEXT NOT NULL,
@@ -864,6 +912,11 @@ AVAILABILITY_STATUSES = {"available", "on_duty", "on_leave", "unavailable"}
 # Sandbox conditional duty limits (flag only, not enforced; production takes these from operator policy).
 CREW_MAX_DUTY_HOURS = {"driver": 8.0, "conductor": 10.0, "default": 10.0}
 
+NVR_STATUSES = {"online", "offline", "degraded", "maintenance", "retired"}
+CAMERA_STATUSES = {"active", "offline", "maintenance", "retired"}
+CAMERA_POSITIONS = {"doorway", "exit", "full", "narrow"}
+CAMERA_DIRECTIONS = {"in", "out", "both"}
+CAMERA_STREAM_TYPES = {"rtsp", "mjpeg", "hls"}
 
 class Store:
     def __init__(self, db_path: str | os.PathLike[str] | None = None):
@@ -1745,6 +1798,304 @@ class Store:
         with self.connect() as conn:
             rows = conn.execute(query, params).fetchall()
         return [dict(row) for row in rows]
+
+    # ---------- registry: NVR + cameras ----------
+    def register_nvr(
+        self,
+        *,
+        name: str,
+        vehicle_id: str | None = None,
+        make: str | None = None,
+        model: str | None = None,
+        serial_number: str | None = None,
+        ip_address: str | None = None,
+        port: int | None = None,
+        rtsp_port: int | None = None,
+        onvif_port: int | None = None,
+        storage_path: str | None = None,
+        retention_days: int | None = None,
+        storage_total_gb: float | None = None,
+        storage_used_gb: float | None = None,
+        status: str = "online",
+        firmware_version: str | None = None,
+        nvr_id: str | None = None,
+        actor: str = "fleet-test",
+    ) -> dict[str, Any]:
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("name is required")
+        if status not in NVR_STATUSES:
+            raise ValueError("invalid NVR status")
+        if vehicle_id:
+            self.get_vehicle(vehicle_id)
+        if retention_days is not None and retention_days < 0:
+            raise ValueError("retention_days cannot be negative")
+        if storage_total_gb is not None and storage_total_gb < 0:
+            raise ValueError("storage_total_gb cannot be negative")
+        if storage_used_gb is not None and storage_used_gb < 0:
+            raise ValueError("storage_used_gb cannot be negative")
+        nvr_id = nvr_id or new_id("nvr")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO nvrs(
+                    nvr_id,name,make,model,serial_number,ip_address,port,rtsp_port,onvif_port,
+                    storage_path,retention_days,storage_total_gb,storage_used_gb,status,
+                    vehicle_id,firmware_version,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    nvr_id, name, make, model, serial_number, ip_address, port, rtsp_port,
+                    onvif_port, storage_path, retention_days, storage_total_gb, storage_used_gb,
+                    status, vehicle_id, firmware_version, now, now,
+                ),
+            )
+        result = self.get_nvr(nvr_id)
+        self.audit(
+            "nvr.registered",
+            actor=actor,
+            payload={"nvr_id": nvr_id, "name": name, "status": status, "vehicle_id": vehicle_id},
+        )
+        return result
+
+    def get_nvr(self, nvr_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM nvrs WHERE nvr_id=?", (nvr_id,)).fetchone()
+        if not row:
+            raise KeyError("NVR not found")
+        return dict(row)
+
+    def list_nvrs(
+        self, *, status: str | None = None, vehicle_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM nvrs WHERE 1=1"
+        params: list[Any] = []
+        if status:
+            if status not in NVR_STATUSES:
+                raise ValueError("invalid NVR status")
+            query += " AND status=?"
+            params.append(status)
+        if vehicle_id:
+            query += " AND vehicle_id=?"
+            params.append(vehicle_id)
+        query += " ORDER BY name"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_nvr_status(
+        self, nvr_id: str, status: str, *, actor: str = "fleet-test"
+    ) -> dict[str, Any]:
+        if status not in NVR_STATUSES:
+            raise ValueError("invalid NVR status")
+        self.get_nvr(nvr_id)
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute("UPDATE nvrs SET status=?,updated_at=? WHERE nvr_id=?", (status, now, nvr_id))
+        result = self.get_nvr(nvr_id)
+        self.audit(
+            "nvr.status_changed",
+            actor=actor,
+            payload={"nvr_id": nvr_id, "status": status},
+        )
+        return result
+
+    def register_camera(
+        self,
+        *,
+        nvr_id: str,
+        vehicle_id: str,
+        name: str,
+        position: str,
+        direction: str = "both",
+        rtsp_url: str | None = None,
+        stream_type: str | None = None,
+        resolution: str | None = None,
+        fps: float | None = None,
+        analytics_enabled: bool = False,
+        confidence_threshold: float | None = None,
+        status: str = "active",
+        camera_id: str | None = None,
+        actor: str = "fleet-test",
+    ) -> dict[str, Any]:
+        self.get_nvr(nvr_id)
+        self.get_vehicle(vehicle_id)
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("name is required")
+        if position not in CAMERA_POSITIONS:
+            raise ValueError("invalid camera position")
+        if direction not in CAMERA_DIRECTIONS:
+            raise ValueError("invalid camera direction")
+        if stream_type is not None and stream_type not in CAMERA_STREAM_TYPES:
+            raise ValueError("invalid stream_type")
+        if status not in CAMERA_STATUSES:
+            raise ValueError("invalid camera status")
+        if fps is not None and fps < 0:
+            raise ValueError("fps cannot be negative")
+        if confidence_threshold is not None and not (0 <= confidence_threshold <= 1):
+            raise ValueError("confidence_threshold must be between 0 and 1")
+        camera_id = camera_id or new_id("camera")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO nvr_cameras(
+                    camera_id,nvr_id,vehicle_id,name,position,direction,rtsp_url,stream_type,
+                    resolution,fps,analytics_enabled,confidence_threshold,status,
+                    last_frame_at,health_status,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    camera_id, nvr_id, vehicle_id, name, position, direction, rtsp_url,
+                    stream_type, resolution, fps, int(bool(analytics_enabled)),
+                    confidence_threshold, status, None, None, now, now,
+                ),
+            )
+        result = self.get_camera(camera_id)
+        self.audit(
+            "camera.registered",
+            actor=actor,
+            payload={"camera_id": camera_id, "nvr_id": nvr_id, "position": position, "status": status},
+            vehicle_id=vehicle_id,
+        )
+        return result
+
+    def get_camera(self, camera_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM nvr_cameras WHERE camera_id=?", (camera_id,)).fetchone()
+        if not row:
+            raise KeyError("camera not found")
+        return dict(row)
+
+    def list_cameras(
+        self,
+        *,
+        nvr_id: str | None = None,
+        vehicle_id: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM nvr_cameras WHERE 1=1"
+        params: list[Any] = []
+        if nvr_id:
+            query += " AND nvr_id=?"
+            params.append(nvr_id)
+        if vehicle_id:
+            query += " AND vehicle_id=?"
+            params.append(vehicle_id)
+        if status:
+            if status not in CAMERA_STATUSES:
+                raise ValueError("invalid camera status")
+            query += " AND status=?"
+            params.append(status)
+        query += " ORDER BY name"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_camera_status(
+        self, camera_id: str, status: str, *, actor: str = "fleet-test"
+    ) -> dict[str, Any]:
+        if status not in CAMERA_STATUSES:
+            raise ValueError("invalid camera status")
+        self.get_camera(camera_id)
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                "UPDATE nvr_cameras SET status=?,updated_at=? WHERE camera_id=?", (status, now, camera_id)
+            )
+        result = self.get_camera(camera_id)
+        self.audit(
+            "camera.status_changed",
+            actor=actor,
+            payload={"camera_id": camera_id, "status": status},
+        )
+        return result
+
+    def record_cctv_headcount(
+        self,
+        *,
+        trip_id: str,
+        camera_id: str,
+        vehicle_id: str,
+        stopover_id: str | None = None,
+        stop_sequence: int | None = None,
+        stop_latitude: float | None = None,
+        stop_longitude: float | None = None,
+        boarding_count: int = 0,
+        alighting_count: int = 0,
+        timestamp: str | None = None,
+        confidence: float | None = None,
+        evidence_ids: list[str] | None = None,
+        actor: str = "cctv-adapter",
+    ) -> dict[str, Any]:
+        """CCTV headcount adapter stub.
+
+        Records an aggregate CCTV count into apc_counts with source='cctv' and the
+        owning camera. Does not ingest video, RTSP/ONVIF streams, or any PII.
+        """
+        self.get_trip(trip_id)
+        self.get_vehicle(vehicle_id)
+        camera = self.get_camera(camera_id)
+        if camera["nvr_id"] is None:
+            raise ValueError("camera is not linked to an NVR")
+        if camera["status"] != "active":
+            raise ValueError("camera is not active")
+        require_non_negative(boarding_count, "boarding_count")
+        require_non_negative(alighting_count, "alighting_count")
+        if confidence is not None and not (0 <= confidence <= 1):
+            raise ValueError("confidence must be between 0 and 1")
+        if stopover_id:
+            self.get_trip(trip_id)  # stopover existence checked by caller where applicable
+        apc_count_id = new_id("apc")
+        occurred_at = timestamp or utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO apc_counts(
+                    apc_count_id,trip_id,vehicle_id,stopover_id,stop_sequence,
+                    stop_latitude,stop_longitude,boarding_count,alighting_count,
+                    timestamp,source,sensor_id,camera_id,confidence,evidence_json,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    apc_count_id, trip_id, vehicle_id, stopover_id, stop_sequence,
+                    stop_latitude, stop_longitude, boarding_count, alighting_count,
+                    occurred_at, "cctv", None, camera_id, confidence,
+                    json.dumps(evidence_ids or []), occurred_at,
+                ),
+            )
+        self.append_event(
+            "cctv.headcount_recorded",
+            payload={
+                "apc_count_id": apc_count_id,
+                "trip_id": trip_id,
+                "camera_id": camera_id,
+                "boarding_count": boarding_count,
+                "alighting_count": alighting_count,
+                "confidence": confidence,
+                "source": "cctv",
+            },
+            source="cctv-adapter",
+            vehicle_id=vehicle_id,
+            trip_id=trip_id,
+            stopover_id=stopover_id,
+        )
+        return {
+            "apc_count_id": apc_count_id,
+            "trip_id": trip_id,
+            "camera_id": camera_id,
+            "position": camera.get("position"),
+            "direction": camera.get("direction"),
+            "boarding_count": boarding_count,
+            "alighting_count": alighting_count,
+            "confidence": confidence,
+            "source": "cctv",
+            "timestamp": occurred_at,
+            "conditional": True,
+            "note": "Aggregate CCTV count only; corroborating source, not verified headcount.",
+        }
 
     # ---------- crew validation helpers ----------
     def _trip_vehicle_id(self, trip_id: str) -> str | None:

@@ -7,12 +7,17 @@ from .domain import COMPONENT_TYPES, STOPOVER_TYPES
 from .store import (
     ASSIGNMENT_TYPES,
     AVAILABILITY_STATUSES,
+    CAMERA_DIRECTIONS,
+    CAMERA_POSITIONS,
+    CAMERA_STATUSES,
+    CAMERA_STREAM_TYPES,
     CREW_DUTY_ROLES,
     CREW_POSITIONS,
     CREW_STATUSES,
     CERT_STATUSES,
     CERT_TYPES,
     EMPLOYMENT_TYPES,
+    NVR_STATUSES,
     STAFF_ROLES,
     STAFF_STATUSES,
 )
@@ -673,3 +678,109 @@ class IssueOnboardingTicketIn(BaseModel):
     longitude: float | None = Field(default=None, ge=-180, le=180)
     accuracy_meters: float | None = Field(default=None, ge=0)
     expires_in_minutes: int | None = Field(default=None, ge=1, le=525600)
+
+
+# ---------- NVR + camera registry ----------
+
+class NvrIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    vehicle_id: str | None = None
+    make: str | None = Field(default=None, max_length=80)
+    model: str | None = Field(default=None, max_length=80)
+    serial_number: str | None = Field(default=None, max_length=80)
+    ip_address: str | None = Field(default=None, max_length=80)
+    port: int | None = Field(default=None, ge=0, le=65535)
+    rtsp_port: int | None = Field(default=None, ge=0, le=65535)
+    onvif_port: int | None = Field(default=None, ge=0, le=65535)
+    storage_path: str | None = Field(default=None, max_length=200)
+    retention_days: int | None = Field(default=None, ge=0)
+    storage_total_gb: float | None = Field(default=None, ge=0)
+    storage_used_gb: float | None = Field(default=None, ge=0)
+    status: str = "online"
+    firmware_version: str | None = Field(default=None, max_length=60)
+
+    @field_validator("status")
+    @classmethod
+    def valid_status(cls, value: str) -> str:
+        if value not in NVR_STATUSES:
+            raise ValueError("invalid NVR status")
+        return value
+
+
+class NvrStatusIn(BaseModel):
+    status: str
+
+    @field_validator("status")
+    @classmethod
+    def valid_status(cls, value: str) -> str:
+        if value not in NVR_STATUSES:
+            raise ValueError("invalid NVR status")
+        return value
+
+
+class CameraIn(BaseModel):
+    nvr_id: str
+    vehicle_id: str
+    name: str = Field(min_length=1, max_length=120)
+    position: str
+    direction: str = "both"
+    rtsp_url: str | None = Field(default=None, max_length=200)
+    stream_type: str | None = None
+    resolution: str | None = Field(default=None, max_length=40)
+    fps: float | None = Field(default=None, ge=0)
+    analytics_enabled: bool = False
+    confidence_threshold: float | None = Field(default=None, ge=0, le=1)
+    status: str = "active"
+
+    @field_validator("position")
+    @classmethod
+    def valid_position(cls, value: str) -> str:
+        if value not in CAMERA_POSITIONS:
+            raise ValueError("invalid camera position")
+        return value
+
+    @field_validator("direction")
+    @classmethod
+    def valid_direction(cls, value: str) -> str:
+        if value not in CAMERA_DIRECTIONS:
+            raise ValueError("invalid camera direction")
+        return value
+
+    @field_validator("stream_type")
+    @classmethod
+    def valid_stream_type(cls, value: str | None) -> str | None:
+        if value is not None and value not in CAMERA_STREAM_TYPES:
+            raise ValueError("invalid stream_type")
+        return value
+
+    @field_validator("status")
+    @classmethod
+    def valid_status(cls, value: str) -> str:
+        if value not in CAMERA_STATUSES:
+            raise ValueError("invalid camera status")
+        return value
+
+
+class CameraStatusIn(BaseModel):
+    status: str
+
+    @field_validator("status")
+    @classmethod
+    def valid_status(cls, value: str) -> str:
+        if value not in CAMERA_STATUSES:
+            raise ValueError("invalid camera status")
+        return value
+
+
+class CctvHeadcountIn(BaseModel):
+    camera_id: str
+    vehicle_id: str
+    stopover_id: str | None = None
+    stop_sequence: int | None = Field(default=None, ge=1)
+    stop_latitude: float | None = Field(default=None, ge=-90, le=90)
+    stop_longitude: float | None = Field(default=None, ge=-180, le=180)
+    boarding_count: int = Field(default=0, ge=0)
+    alighting_count: int = Field(default=0, ge=0)
+    timestamp: str | None = None
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    evidence_ids: list[str] = Field(default_factory=list)

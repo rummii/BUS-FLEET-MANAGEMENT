@@ -22,6 +22,7 @@
     "accounting.journal_drafted", "accounting.journal_posted", "accounting.journal_reversed", "accounting.period_closed", "accounting.journal_reversal", "accounting.source_event",
     "ai.assessment_created", "ai.recommendation_created", "ai.report_drafted", "ai.report_reviewed", "ai.report_corrected", "ai.report_finalized", "ai.exception_flagged", "ai.evaluation_run", "ai.report_ready", "ai.report_reviewed",
     "device.connected", "device.disconnected", "device.error", "device.calibration", "device.revoked", "device.event",
+    "cctv.headcount_recorded", "camera.online", "camera.offline", "nvr.status_changed",
     "connection.ready", "pong", "subscription.acknowledged", "trip.updated", "trip.revenue", "trip.efficiency", "trip.cost", "maintenance.due", "maintenance.work_order", "maintenance.safety_hold", "vehicle.trip", "vehicle.eta"
   ]
 }
