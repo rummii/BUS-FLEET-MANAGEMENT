@@ -1,5 +1,14 @@
 # Changelog
 
+## Richer staff + trip crew modeling — 2026-12-16
+
+- New `trip_crew` table: a trip can carry multiple crew members beyond the single conductor/driver assignment (`primary_conductor`, `assistant_conductor`, `primary_driver`, `relief_driver`, `dispatcher`, `trainee`) with duty role, planned duty window, check-in/check-out, and status. New endpoints `POST/GET /v1/trips/{trip_id}/crew`, `GET/PATCH /v1/trips/{trip_id}/crew/{crew_id}`, check-in, check-out, release.
+- New `staff_certifications` table: tracks `driver_license`, `conductor_certificate`, `first_aid`, `defensive_driving`, `passenger_safety` with issue/expiry dates and status (`active`/`expired`/`suspended`/`revoked`). New endpoints under `/v1/staff/{staff_id}/certifications`.
+- New `crew_availability` table: staff availability windows (`available`/`on_duty`/`on_leave`/`unavailable`) optionally linked to a trip. New endpoints `POST/GET /v1/crew/availability`.
+- Staff enriched with `employment_type`, `hire_date`, `base_depot`, `hourly_rate_minor`.
+- Conditional crew warnings only (never hard blocks, concurrency deferred to production): staff double-booking across overlapping duty windows, missing/expired position-relevant certification, planned duty hours beyond the sandbox limit (driver 8 h, conductor 10 h).
+- `openapi.json` regenerated (151 paths); 48 automated tests passing.
+
 ## Human-readable assistive AI report — 2026-12-16
 
 - New `GET /v1/trips/{trip_id}/ai-report/readable` returning a human-readable projection of the assistive AI trip draft: labelled sections (Trip, Distance and GPS, Passengers and cash, Trip cost, Financial controls), stopovers table, plain-language findings with severities, recommendations and conditional causes, evidence + review status, and `raw` with the untouched machine record. New `build_ai_trip_report()` shaper in `app/reporting.py`.

@@ -253,6 +253,96 @@ def release_assignment(assignment_id: str, request: Request) -> dict[str, Any]:
     return store.release_assignment(assignment_id, actor=user)
 
 
+# ---------- registry: staff certifications ----------
+
+@app.post("/v1/staff/{staff_id}/certifications")
+def add_staff_certification(staff_id: str, payload: StaffCertIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.add_staff_certification(staff_id=staff_id, actor=user, **payload.model_dump())
+
+
+@app.get("/v1/staff/{staff_id}/certifications")
+def list_staff_certifications(
+    staff_id: str, cert_type: str | None = None, status: str | None = None
+) -> list[dict[str, Any]]:
+    return store.list_staff_certifications(staff_id=staff_id, cert_type=cert_type, status=status)
+
+
+@app.get("/v1/staff/{staff_id}/certifications/{cert_id}")
+def get_staff_certification(staff_id: str, cert_id: str) -> dict[str, Any]:
+    return store.get_staff_certification(cert_id)
+
+
+@app.patch("/v1/staff/{staff_id}/certifications/{cert_id}/status")
+def set_staff_certification_status(
+    staff_id: str, cert_id: str, payload: StaffCertStatusIn, request: Request
+) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.set_staff_certification_status(cert_id, payload.status, actor=user)
+
+
+# ---------- registry: trip crew ----------
+
+@app.post("/v1/trips/{trip_id}/crew")
+def assign_crew(trip_id: str, payload: CrewAssignIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.assign_crew(trip_id=trip_id, actor=user, **payload.model_dump())
+
+
+@app.get("/v1/trips/{trip_id}/crew")
+def list_trip_crew(
+    trip_id: str,
+    staff_id: str | None = None,
+    position: str | None = None,
+    status: str | None = None,
+) -> list[dict[str, Any]]:
+    return store.list_trip_crew(trip_id=trip_id, staff_id=staff_id, position=position, status=status)
+
+
+@app.get("/v1/trips/{trip_id}/crew/{crew_id}")
+def get_trip_crew(trip_id: str, crew_id: str) -> dict[str, Any]:
+    return store.get_trip_crew(crew_id)
+
+
+@app.patch("/v1/trips/{trip_id}/crew/{crew_id}")
+def update_trip_crew(trip_id: str, crew_id: str, payload: CrewUpdateIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.update_trip_crew(crew_id, actor=user, **payload.model_dump(exclude_unset=True))
+
+
+@app.post("/v1/trips/{trip_id}/crew/{crew_id}/check-in")
+def crew_check_in(trip_id: str, crew_id: str, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.crew_check_in(crew_id, actor=user)
+
+
+@app.post("/v1/trips/{trip_id}/crew/{crew_id}/check-out")
+def crew_check_out(trip_id: str, crew_id: str, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.crew_check_out(crew_id, actor=user)
+
+
+@app.patch("/v1/trips/{trip_id}/crew/{crew_id}/release")
+def release_crew(trip_id: str, crew_id: str, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.release_crew(crew_id, actor=user)
+
+
+# ---------- registry: crew availability ----------
+
+@app.post("/v1/crew/availability")
+def create_crew_availability(payload: CrewAvailabilityIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator"})
+    return store.create_crew_availability(actor=user, **payload.model_dump())
+
+
+@app.get("/v1/crew/availability")
+def list_crew_availability(
+    staff_id: str | None = None, status: str | None = None
+) -> list[dict[str, Any]]:
+    return store.list_crew_availability(staff_id=staff_id, status=status)
+
+
 @app.post("/v1/device/location")
 async def device_location(payload: LocationIn, request: Request) -> dict[str, Any]:
     require_role(request, {"conductor", "driver", "fleet_manager", "device", "operator", "admin"})

@@ -4,6 +4,18 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 from .domain import COMPONENT_TYPES, STOPOVER_TYPES
+from .store import (
+    ASSIGNMENT_TYPES,
+    AVAILABILITY_STATUSES,
+    CREW_DUTY_ROLES,
+    CREW_POSITIONS,
+    CREW_STATUSES,
+    CERT_STATUSES,
+    CERT_TYPES,
+    EMPLOYMENT_TYPES,
+    STAFF_ROLES,
+    STAFF_STATUSES,
+)
 
 
 class VehicleIn(BaseModel):
@@ -26,10 +38,70 @@ class StaffIn(BaseModel):
     employee_number: str | None = Field(default=None, max_length=60)
     phone: str | None = Field(default=None, max_length=40)
     license_number: str | None = Field(default=None, max_length=60)
+    employment_type: str = Field(default="full_time", max_length=30)
+    hire_date: str | None = None
+    base_depot: str | None = Field(default=None, max_length=80)
+    hourly_rate_minor: int | None = Field(default=None, ge=0)
+
+    @field_validator("role")
+    @classmethod
+    def valid_role(cls, value: str) -> str:
+        if value not in STAFF_ROLES:
+            raise ValueError("invalid staff role")
+        return value
+
+    @field_validator("employment_type")
+    @classmethod
+    def valid_employment_type(cls, value: str) -> str:
+        if value not in EMPLOYMENT_TYPES:
+            raise ValueError("invalid employment_type")
+        return value
 
 
 class StaffStatusIn(BaseModel):
     status: str
+
+    @field_validator("status")
+    @classmethod
+    def valid_status(cls, value: str) -> str:
+        if value not in STAFF_STATUSES:
+            raise ValueError("invalid staff status")
+        return value
+
+
+class StaffCertIn(BaseModel):
+    cert_type: str
+    cert_number: str | None = Field(default=None, max_length=60)
+    issued_at: str | None = None
+    expires_at: str | None = None
+    issuing_authority: str | None = Field(default=None, max_length=100)
+    status: str = "active"
+    notes: str | None = None
+
+    @field_validator("cert_type")
+    @classmethod
+    def valid_cert_type(cls, value: str) -> str:
+        if value not in CERT_TYPES:
+            raise ValueError("invalid cert_type")
+        return value
+
+    @field_validator("status")
+    @classmethod
+    def valid_cert_status(cls, value: str) -> str:
+        if value not in CERT_STATUSES:
+            raise ValueError("invalid certification status")
+        return value
+
+
+class StaffCertStatusIn(BaseModel):
+    status: str
+
+    @field_validator("status")
+    @classmethod
+    def valid_cert_status2(cls, value: str) -> str:
+        if value not in CERT_STATUSES:
+            raise ValueError("invalid certification status")
+        return value
 
 
 class AssignmentIn(BaseModel):
@@ -39,6 +111,68 @@ class AssignmentIn(BaseModel):
     driver_id: str | None = None
     assignment_type: str = "scheduled"
     notes: str | None = None
+
+    @field_validator("assignment_type")
+    @classmethod
+    def valid_assignment_type(cls, value: str) -> str:
+        if value not in ASSIGNMENT_TYPES:
+            raise ValueError("invalid assignment_type")
+        return value
+
+
+class CrewAssignIn(BaseModel):
+    staff_id: str
+    position: str
+    duty_role: str = "on_board"
+    duty_start: str | None = None
+    duty_end: str | None = None
+    notes: str | None = None
+
+    @field_validator("position")
+    @classmethod
+    def valid_position(cls, value: str) -> str:
+        if value not in CREW_POSITIONS:
+            raise ValueError("invalid crew position")
+        return value
+
+    @field_validator("duty_role")
+    @classmethod
+    def valid_duty_role(cls, value: str) -> str:
+        if value not in CREW_DUTY_ROLES:
+            raise ValueError("invalid duty_role")
+        return value
+
+
+class CrewUpdateIn(BaseModel):
+    status: str | None = None
+    check_in_at: str | None = None
+    check_out_at: str | None = None
+    duty_start: str | None = None
+    duty_end: str | None = None
+    notes: str | None = None
+
+    @field_validator("status")
+    @classmethod
+    def valid_crew_status(cls, value: str | None) -> str | None:
+        if value is not None and value not in CREW_STATUSES:
+            raise ValueError("invalid crew status")
+        return value
+
+
+class CrewAvailabilityIn(BaseModel):
+    staff_id: str
+    start_at: str
+    end_at: str
+    status: str = "available"
+    trip_id: str | None = None
+    notes: str | None = None
+
+    @field_validator("status")
+    @classmethod
+    def valid_availability_status(cls, value: str) -> str:
+        if value not in AVAILABILITY_STATUSES:
+            raise ValueError("invalid availability status")
+        return value
 
 
 class LocationIn(BaseModel):

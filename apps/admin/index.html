@@ -29,6 +29,7 @@ if (!sessionStorage.getItem('admin_auth')) {
       <li><a href="#section-geofence" class="nav-link" data-section="section-geofence">Vehicle Geofence</a></li>
       <li><a href="#section-trips" class="nav-link" data-section="section-trips">Active Trips</a></li>
       <li><a href="#section-trip-detail" class="nav-link" data-section="section-trip-detail">Trip Detail</a></li>
+      <li><a href="#section-crew" class="nav-link" data-section="section-crew">Trip Crew</a></li>
       <li><a href="#section-cash-handover" class="nav-link" data-section="section-cash-handover">Cash Handover</a></li>
       <li><a href="#section-close-trip" class="nav-link" data-section="section-close-trip">Close Trip</a></li>
       <li><a href="#section-daily-submission" class="nav-link" data-section="section-daily-submission">Daily Submission</a></li>
@@ -280,6 +281,40 @@ if (!sessionStorage.getItem('admin_auth')) {
       <div class="section-header"><h2>Offline Event Sync</h2><p class="section-hint">Events are automatically queued when offline and synced when coverage returns. No human intervention required.</p></div>
       <button id="refresh-offline" type="button">Refresh Unsynced Events</button>
       <div id="offline-list" class="result"></div>
+    </section>
+
+    <!-- Section: Trip Crew -->
+    <section id="section-crew" class="content-section">
+      <div class="section-header"><h2>Trip Crew</h2><p class="section-hint">Multiple crew members can be assigned to a trip beyond the single conductor/driver assignment. Warnings (double-booking, expired certification, duty-hours beyond the conditional limit) are causes to investigate, not hard blocks.</p></div>
+      <form id="crew-form">
+        <label>Trip ID <input id="crew-trip-id" required></label>
+        <label>Staff ID <input id="crew-staff-id" required></label>
+        <label>Position <select id="crew-position" required>
+          <option value="primary_conductor">Primary Conductor</option>
+          <option value="assistant_conductor">Assistant Conductor</option>
+          <option value="primary_driver">Primary Driver</option>
+          <option value="relief_driver">Relief Driver</option>
+          <option value="dispatcher">Dispatcher</option>
+          <option value="trainee">Trainee</option>
+        </select></label>
+        <label>Duty role <select id="crew-duty-role">
+          <option value="on_board">On board</option>
+          <option value="standby">Standby</option>
+          <option value="relief">Relief</option>
+        </select></label>
+        <label>Duty start <input id="crew-duty-start" placeholder="2026-12-20T07:30:00Z"></label>
+        <label>Duty end <input id="crew-duty-end" placeholder="2026-12-20T12:30:00Z"></label>
+        <label>Notes <input id="crew-notes" placeholder="optional"></label>
+        <button type="submit" id="add-crew">Assign Crew</button>
+      </form>
+      <div id="crew-form-output" class="result"></div>
+      <div class="list-head">
+        <h3>Crew on file for trip</h3>
+        <label>Trip ID <input id="crew-list-trip-id"></label>
+        <button id="load-crew" type="button">Load Crew</button>
+        <button id="refresh-crew" type="button" class="secondary">Refresh</button>
+      </div>
+      <div id="crew-list" class="table-scroll"><p class="unknown">Load a trip to see its crew.</p></div>
     </section>
 
     <!-- Section: AI Report -->

@@ -863,6 +863,107 @@ function initAIReport() {
 registerSection('section-ai-report', initAIReport);
 
 // ============================================================================
+// Trip Crew
+// ============================================================================
+function crewActionButton(crew, action, label) {
+  if (crew.status === 'released' || crew.status === 'no_show') return '<span class="report-hint">(' + escapeHtml(crew.status) + ')</span>';
+  return '<button type="button" class="secondary small-btn" data-crew-action="' + escapeHtml(action) + '" data-crew-id="' + escapeHtml(crew.crew_id) + '">' + escapeHtml(label) + '</button>';
+}
+
+function renderCrewTable(rows) {
+  if (!Array.isArray(rows) || !rows.length) {
+    return '<p class="unknown">No crew on file for this trip.</p>';
+  }
+  const html = rows.map(function (c) {
+    const actions = [];
+    if (c.status === 'assigned') actions.push(crewActionButton(c, 'check-in', 'Check in'));
+    if (c.status === 'checked_in' || c.status === 'on_duty') actions.push(crewActionButton(c, 'check-out', 'Check out'));
+    actions.push(crewActionButton(c, 'release', 'Release'));
+    return '<tr>' +
+      '<td>' + escapeHtml(c.position) + '</td>' +
+      '<td>' + escapeHtml(c.staff_name || c.staff_id) + '</td>' +
+      '<td>' + escapeHtml(c.staff_employee_number || 'Not recorded') + '</td>' +
+      '<td>' + escapeHtml(formatDateTime(c.duty_start)) + '</td>' +
+      '<td>' + escapeHtml(formatDateTime(c.duty_end)) + '</td>' +
+      '<td>' + escapeHtml(c.status) + '</td>' +
+      '<td>' + escapeHtml(formatDurationSecs(c.check_in_at && c.check_out_at ? (new Date(c.check_out_at) - new Date(c.check_in_at)) / 1000 : null)) + '</td>' +
+      '<td>' + actions.join(' ') + '</td>' +
+      '</tr>';
+  }).join('');
+  return '<div class="table-scroll"><table class="data-table"><thead><tr>' +
+    '<th>Position</th><th>Staff</th><th>Employee</th><th>Duty start</th><th>Duty end</th><th>Status</th><th>On duty</th><th>Action</th>' +
+    '</tr></thead><tbody>' + html + '</tbody></table></div>';
+}
+
+function initCrew() {
+  bind('crew-form', 'submit', async (event) => {
+    event.preventDefault();
+    try {
+      const tid = str('crew-trip-id');
+      const sid = str('crew-staff-id');
+      if (!tid || !sid) { outputError('crew-form-output', 'Trip ID and Staff ID are required'); return; }
+      const result = await api('/v1/trips/' + encodeURIComponent(tid) + '/crew', {
+        method: 'POST',
+        body: JSON.stringify({
+          staff_id: sid,
+          position: str('crew-position'),
+          duty_role: str('crew-duty-role'),
+          duty_start: str('crew-duty-start') || null,
+          duty_end: str('crew-duty-end') || null,
+          notes: str('crew-notes') || null,
+        })
+      });
+      outputHtml('crew-form-output', '<p class="ok">Crew assigned: ' + escapeHtml(result.crew_id) + ' (' + escapeHtml(result.position) + ', ' + escapeHtml(result.status) + ').' + (result.warnings && result.warnings.length ? ' <span class="report-hint">Warnings: ' + result.warnings.join('; ') + '</span>' : '') + '</p>');
+      document.getElementById('crew-list-trip-id').value = tid;
+      loadCrew();
+    } catch (err) {
+      outputError('crew-form-output', err.message);
+    }
+  });
+
+  function loadCrew() {
+    const tid = str('crew-list-trip-id') || str('crew-trip-id');
+    if (!tid) { setListHtml('crew-list', '<p class="unknown">Enter a Trip ID to load its crew.</p>'); return; }
+    api('/v1/trips/' + encodeURIComponent(tid) + '/crew').then(function (rows) {
+      setListHtml('crew-list', renderCrewTable(rows));
+      document.getElementById('crew-trip-id').value = tid;
+    }).catch(function (err) { listError('crew-list', err); });
+  }
+
+  bind('load-crew', 'click', loadCrew);
+  bind('refresh-crew', 'click', loadCrew);
+
+  document.getElementById('crew-list').addEventListener('click', async (event) => {
+    const btn = event.target.closest('[data-crew-action]');
+    if (!btn) return;
+    event.preventDefault();
+    const action = btn.dataset.crewAction;
+    const crewId = btn.dataset.crewId;
+    const tid = str('crew-list-trip-id') || str('crew-trip-id');
+    try {
+      let result;
+      if (action === 'check-in') result = await api('/v1/trips/' + encodeURIComponent(tid) + '/crew/' + encodeURIComponent(crewId) + '/check-in', { method: 'POST' });
+      else if (action === 'check-out') result = await api('/v1/trips/' + encodeURIComponent(tid) + '/crew/' + encodeURIComponent(crewId) + '/check-out', { method: 'POST' });
+      else if (action === 'release') result = await api('/v1/trips/' + encodeURIComponent(tid) + '/crew/' + encodeURIComponent(crewId) + '/release', { method: 'PATCH', body: JSON.stringify({ status: 'released' }) });
+      output('crew-form-output', { ok: true, crew_id: crewId, action: action, status: result.status, warnings: result.warnings });
+      loadCrew();
+    } catch (err) {
+      outputError('crew-form-output', err.message);
+    }
+  });
+
+  const lastTrip = localStorage.getItem('admin_last_trip_id');
+  if (lastTrip) {
+    const input = document.getElementById('crew-trip-id');
+    const listInput = document.getElementById('crew-list-trip-id');
+    if (input && !input.value) input.value = lastTrip;
+    if (listInput && !listInput.value) listInput.value = lastTrip;
+    if (listInput && listInput.value) loadCrew();
+  }
+}
+registerSection('section-crew', initCrew);
+
+// ============================================================================
 // Registry — buses, people, scheduled trips, assignments
 // ============================================================================
 let registryScheduledCache = [];

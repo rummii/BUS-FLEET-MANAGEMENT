@@ -773,6 +773,52 @@ CREATE TRIGGER IF NOT EXISTS journal_lines_no_update BEFORE UPDATE ON journal_li
 BEGIN SELECT RAISE(ABORT,'posted journal lines are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS journal_lines_no_delete BEFORE DELETE ON journal_lines
 BEGIN SELECT RAISE(ABORT,'posted journal lines are immutable'); END;
+
+CREATE TABLE IF NOT EXISTS staff_certifications (
+    cert_id TEXT PRIMARY KEY,
+    staff_id TEXT NOT NULL REFERENCES staff(staff_id),
+    cert_type TEXT NOT NULL,
+    cert_number TEXT,
+    issued_at TEXT,
+    expires_at TEXT,
+    issuing_authority TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_staff_cert_staff ON staff_certifications(staff_id, status);
+CREATE INDEX IF NOT EXISTS idx_staff_cert_type ON staff_certifications(cert_type, status);
+
+CREATE TABLE IF NOT EXISTS trip_crew (
+    crew_id TEXT PRIMARY KEY,
+    trip_id TEXT NOT NULL,
+    staff_id TEXT NOT NULL REFERENCES staff(staff_id),
+    position TEXT NOT NULL,
+    duty_role TEXT NOT NULL DEFAULT 'on_board',
+    check_in_at TEXT,
+    check_out_at TEXT,
+    duty_start TEXT,
+    duty_end TEXT,
+    status TEXT NOT NULL DEFAULT 'assigned',
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_trip_crew_trip ON trip_crew(trip_id, status);
+CREATE INDEX IF NOT EXISTS idx_trip_crew_staff ON trip_crew(staff_id, status);
+
+CREATE TABLE IF NOT EXISTS crew_availability (
+    availability_id TEXT PRIMARY KEY,
+    staff_id TEXT NOT NULL REFERENCES staff(staff_id),
+    start_at TEXT NOT NULL,
+    end_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'available',
+    trip_id TEXT,
+    notes TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_crew_availability_staff ON crew_availability(staff_id, start_at, end_at);
 """
 
 SEED_ACCOUNTS = [
@@ -805,7 +851,18 @@ CONDUCTOR_ROLES = {"conductor", "fleet_manager", "admin"}
 VEHICLE_STATUSES = {"available", "in_service", "maintenance", "retired"}
 STAFF_ROLES = {"conductor", "driver", "dispatcher", "mechanic", "fleet_manager", "finance", "auditor"}
 STAFF_STATUSES = {"active", "on_leave", "inactive"}
+EMPLOYMENT_TYPES = {"full_time", "part_time", "contract", "casual"}
 ASSIGNMENT_TYPES = {"scheduled", "actual"}
+
+CREW_POSITIONS = {"primary_conductor", "assistant_conductor", "primary_driver", "relief_driver", "dispatcher", "trainee"}
+CREW_DUTY_ROLES = {"on_board", "standby", "relief"}
+CREW_STATUSES = {"assigned", "checked_in", "on_duty", "checked_out", "released", "no_show"}
+CERT_TYPES = {"driver_license", "conductor_certificate", "first_aid", "defensive_driving", "passenger_safety"}
+CERT_STATUSES = {"active", "expired", "suspended", "revoked"}
+AVAILABILITY_STATUSES = {"available", "on_duty", "on_leave", "unavailable"}
+
+# Sandbox conditional duty limits (flag only, not enforced; production takes these from operator policy).
+CREW_MAX_DUTY_HOURS = {"driver": 8.0, "conductor": 10.0, "default": 10.0}
 
 
 class Store:
@@ -847,6 +904,10 @@ class Store:
             ensure_column("reservations", "pickup", "TEXT")
             ensure_column("reservations", "dropoff", "TEXT")
             ensure_column("reservations", "passenger_count", "INTEGER NOT NULL DEFAULT 1 CHECK(passenger_count >= 1)")
+            ensure_column("staff", "employment_type", "TEXT NOT NULL DEFAULT 'full_time'")
+            ensure_column("staff", "hire_date", "TEXT")
+            ensure_column("staff", "base_depot", "TEXT")
+            ensure_column("staff", "hourly_rate_minor", "INTEGER CHECK(hourly_rate_minor IS NULL OR hourly_rate_minor >= 0)")
             # Migrate trip_auto_detection: allow NULL trip_id (auto-detect happens before trip exists)
             try:
                 ti = conn.execute("PRAGMA table_info(trip_auto_detection)").fetchall()
@@ -1154,6 +1215,10 @@ class Store:
         license_number: str | None = None,
         status: str = "active",
         staff_id: str | None = None,
+        employment_type: str = "full_time",
+        hire_date: str | None = None,
+        base_depot: str | None = None,
+        hourly_rate_minor: int | None = None,
         actor: str = "fleet-test",
     ) -> dict[str, Any]:
         full_name = (full_name or "").strip()
@@ -1163,6 +1228,12 @@ class Store:
             raise ValueError("invalid staff role")
         if status not in STAFF_STATUSES:
             raise ValueError("invalid staff status")
+        if employment_type not in EMPLOYMENT_TYPES:
+            raise ValueError("invalid employment_type")
+        if hire_date:
+            parse_timestamp(hire_date)
+        if hourly_rate_minor is not None and hourly_rate_minor < 0:
+            raise ValueError("hourly_rate_minor cannot be negative")
         staff_id = staff_id or new_id("staff")
         employee_number = (employee_number or "").strip() or None
         normalized_employee = normalize_alias(employee_number) if employee_number else None
@@ -1178,8 +1249,9 @@ class Store:
                 """
                 INSERT INTO staff(
                     staff_id,full_name,employee_number,employee_number_normalized,role,
-                    phone,license_number,status,created_at,updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?)
+                    phone,license_number,status,employment_type,hire_date,base_depot,
+                    hourly_rate_minor,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     staff_id,
@@ -1190,6 +1262,10 @@ class Store:
                     phone,
                     license_number,
                     status,
+                    employment_type,
+                    hire_date,
+                    base_depot,
+                    hourly_rate_minor,
                     now,
                     now,
                 ),
@@ -1353,6 +1429,415 @@ class Store:
             vehicle_id=result.get("vehicle_id"),
         )
         return result
+
+    # ---------- registry: staff certifications ----------
+    def add_staff_certification(
+        self,
+        *,
+        staff_id: str,
+        cert_type: str,
+        cert_number: str | None = None,
+        issued_at: str | None = None,
+        expires_at: str | None = None,
+        issuing_authority: str | None = None,
+        status: str = "active",
+        notes: str | None = None,
+        cert_id: str | None = None,
+        actor: str = "fleet-test",
+    ) -> dict[str, Any]:
+        self.get_staff(staff_id)
+        if cert_type not in CERT_TYPES:
+            raise ValueError("invalid cert_type")
+        if status not in CERT_STATUSES:
+            raise ValueError("invalid certification status")
+        if issued_at:
+            parse_timestamp(issued_at)
+        if expires_at:
+            parse_timestamp(expires_at)
+        cert_id = cert_id or new_id("cert")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO staff_certifications(
+                    cert_id,staff_id,cert_type,cert_number,issued_at,expires_at,
+                    issuing_authority,status,notes,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (cert_id, staff_id, cert_type, cert_number, issued_at, expires_at,
+                 issuing_authority, status, notes, now, now),
+            )
+        result = self.get_staff_certification(cert_id)
+        self.audit(
+            "staff.certification_added",
+            actor=actor,
+            payload={"cert_id": cert_id, "staff_id": staff_id, "cert_type": cert_type, "status": status},
+        )
+        return result
+
+    def get_staff_certification(self, cert_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM staff_certifications WHERE cert_id=?", (cert_id,)).fetchone()
+        if not row:
+            raise KeyError("certification not found")
+        return dict(row)
+
+    def list_staff_certifications(
+        self, *, staff_id: str | None = None, cert_type: str | None = None, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM staff_certifications WHERE 1=1"
+        params: list[Any] = []
+        if staff_id:
+            query += " AND staff_id=?"
+            params.append(staff_id)
+        if cert_type:
+            query += " AND cert_type=?"
+            params.append(cert_type)
+        if status:
+            query += " AND status=?"
+            params.append(status)
+        query += " ORDER BY cert_type, expires_at"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_staff_certification_status(
+        self, cert_id: str, status: str, *, actor: str = "fleet-test"
+    ) -> dict[str, Any]:
+        if status not in CERT_STATUSES:
+            raise ValueError("invalid certification status")
+        self.get_staff_certification(cert_id)
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute("UPDATE staff_certifications SET status=?,updated_at=? WHERE cert_id=?", (status, now, cert_id))
+        result = self.get_staff_certification(cert_id)
+        self.audit(
+            "staff.certification_status_changed",
+            actor=actor,
+            payload={"cert_id": cert_id, "status": status},
+        )
+        return result
+
+    # ---------- registry: trip crew ----------
+    def assign_crew(
+        self,
+        *,
+        trip_id: str,
+        staff_id: str,
+        position: str,
+        duty_role: str = "on_board",
+        duty_start: str | None = None,
+        duty_end: str | None = None,
+        notes: str | None = None,
+        crew_id: str | None = None,
+        actor: str = "dispatcher-test",
+    ) -> dict[str, Any]:
+        self.get_staff(staff_id)
+        if position not in CREW_POSITIONS:
+            raise ValueError("invalid crew position")
+        if duty_role not in CREW_DUTY_ROLES:
+            raise ValueError("invalid duty_role")
+        if duty_start:
+            parse_timestamp(duty_start)
+        if duty_end:
+            parse_timestamp(duty_end)
+        crew_id = crew_id or new_id("crew")
+        now = utc_now()
+        # A crew assignment can reference either an actual trip or a scheduled trip.
+        trip = None
+        try:
+            trip = self.get_trip(trip_id)
+        except KeyError:
+            with self.connect() as conn:
+                row = conn.execute("SELECT * FROM scheduled_trips WHERE trip_id=?", (trip_id,)).fetchone()
+            if not row:
+                raise KeyError("trip not found")
+            trip = dict(row)
+        warnings = self._crew_overlap_warnings(staff_id, duty_start, duty_end, exclude_crew_id=None)
+        cert_warnings = self._crew_certification_warnings(staff_id, position, trip_start=duty_start)
+        duty_warnings = self._duty_hours_warnings(position, duty_start, duty_end)
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO trip_crew(
+                    crew_id,trip_id,staff_id,position,duty_role,duty_start,duty_end,
+                    status,notes,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (crew_id, trip_id, staff_id, position, duty_role, duty_start, duty_end,
+                 "assigned", notes, now, now),
+            )
+        result = self.get_trip_crew(crew_id)
+        result["warnings"] = sorted(set(warnings + cert_warnings + duty_warnings))
+        self.audit(
+            "trip.crew_assigned",
+            actor=actor,
+            payload={"crew_id": crew_id, "trip_id": trip_id, "staff_id": staff_id, "position": position},
+            vehicle_id=trip["vehicle_id"],
+        )
+        return result
+
+    def get_trip_crew(self, crew_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute(self._CREW_QUERY + " WHERE tc.crew_id=?", (crew_id,)).fetchone()
+        if not row:
+            raise KeyError("crew assignment not found")
+        return dict(row)
+
+    def list_trip_crew(
+        self,
+        *,
+        trip_id: str | None = None,
+        staff_id: str | None = None,
+        position: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        query = self._CREW_QUERY + " WHERE 1=1"
+        params: list[Any] = []
+        if trip_id:
+            query += " AND tc.trip_id=?"
+            params.append(trip_id)
+        if staff_id:
+            query += " AND tc.staff_id=?"
+            params.append(staff_id)
+        if position:
+            query += " AND tc.position=?"
+            params.append(position)
+        if status:
+            query += " AND tc.status=?"
+            params.append(status)
+        query += " ORDER BY tc.created_at"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_trip_crew(
+        self,
+        crew_id: str,
+        *,
+        status: str | None = None,
+        check_in_at: str | None = None,
+        check_out_at: str | None = None,
+        duty_start: str | None = None,
+        duty_end: str | None = None,
+        notes: str | None = None,
+        actor: str = "dispatcher-test",
+    ) -> dict[str, Any]:
+        crew = self.get_trip_crew(crew_id)
+        if status and status not in CREW_STATUSES:
+            raise ValueError("invalid crew status")
+        if check_in_at:
+            parse_timestamp(check_in_at)
+        if check_out_at:
+            parse_timestamp(check_out_at)
+        if duty_start:
+            parse_timestamp(duty_start)
+        if duty_end:
+            parse_timestamp(duty_end)
+        fields = []
+        params: list[Any] = []
+        if status is not None:
+            fields.append("status=?"); params.append(status)
+        if check_in_at is not None:
+            fields.append("check_in_at=?"); params.append(check_in_at)
+        if check_out_at is not None:
+            fields.append("check_out_at=?"); params.append(check_out_at)
+        if duty_start is not None:
+            fields.append("duty_start=?"); params.append(duty_start)
+        if duty_end is not None:
+            fields.append("duty_end=?"); params.append(duty_end)
+        if notes is not None:
+            fields.append("notes=?"); params.append(notes)
+        fields.append("updated_at=?"); params.append(utc_now())
+        params.append(crew_id)
+        with self._lock, self.connect() as conn:
+            conn.execute(f"UPDATE trip_crew SET {', '.join(fields)} WHERE crew_id=?", params)
+        result = self.get_trip_crew(crew_id)
+        warnings: list[str] = []
+        if status in {"checked_in", "on_duty"}:
+            warnings += self._crew_overlap_warnings(
+                crew["staff_id"], result.get("duty_start") or crew.get("duty_start"),
+                result.get("duty_end") or crew.get("duty_end"), exclude_crew_id=crew_id
+            )
+            warnings += self._duty_hours_warnings(crew["position"], result.get("duty_start") or crew.get("duty_start"),
+                                                  result.get("duty_end") or crew.get("duty_end"))
+        self.audit(
+            "trip.crew_updated",
+            actor=actor,
+            payload={"crew_id": crew_id, "trip_id": crew["trip_id"], "status": result.get("status")},
+            vehicle_id=self._trip_vehicle_id(crew["trip_id"]),
+        )
+        result["warnings"] = sorted(set(warnings))
+        return result
+
+    def crew_check_in(self, crew_id: str, *, actor: str = "dispatcher-test") -> dict[str, Any]:
+        return self.update_trip_crew(crew_id, status="checked_in", check_in_at=utc_now(), actor=actor)
+
+    def crew_check_out(self, crew_id: str, *, actor: str = "dispatcher-test") -> dict[str, Any]:
+        return self.update_trip_crew(crew_id, status="checked_out", check_out_at=utc_now(), actor=actor)
+
+    def release_crew(self, crew_id: str, *, actor: str = "dispatcher-test") -> dict[str, Any]:
+        crew = self.get_trip_crew(crew_id)
+        if crew["status"] in {"released", "no_show"}:
+            raise RuntimeError("crew assignment is already closed")
+        return self.update_trip_crew(crew_id, status="released", check_out_at=utc_now(), actor=actor)
+
+    # ---------- registry: crew availability ----------
+    def create_crew_availability(
+        self,
+        *,
+        staff_id: str,
+        start_at: str,
+        end_at: str,
+        status: str = "available",
+        trip_id: str | None = None,
+        notes: str | None = None,
+        availability_id: str | None = None,
+        actor: str = "dispatcher-test",
+    ) -> dict[str, Any]:
+        self.get_staff(staff_id)
+        if status not in AVAILABILITY_STATUSES:
+            raise ValueError("invalid availability status")
+        parse_timestamp(start_at)
+        parse_timestamp(end_at)
+        if parse_timestamp(end_at) <= parse_timestamp(start_at):
+            raise ValueError("end_at must be after start_at")
+        if trip_id:
+            self.get_trip(trip_id)
+        availability_id = availability_id or new_id("availability")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO crew_availability(
+                    availability_id,staff_id,start_at,end_at,status,trip_id,notes,created_at
+                ) VALUES(?,?,?,?,?,?,?,?)
+                """,
+                (availability_id, staff_id, start_at, end_at, status, trip_id, notes, now),
+            )
+        result = self.get_crew_availability(availability_id)
+        self.audit(
+            "crew.availability_created",
+            actor=actor,
+            payload={"availability_id": availability_id, "staff_id": staff_id, "status": status},
+        )
+        return result
+
+    def get_crew_availability(self, availability_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM crew_availability WHERE availability_id=?", (availability_id,)).fetchone()
+        if not row:
+            raise KeyError("availability not found")
+        return dict(row)
+
+    def list_crew_availability(
+        self, *, staff_id: str | None = None, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM crew_availability WHERE 1=1"
+        params: list[Any] = []
+        if staff_id:
+            query += " AND staff_id=?"
+            params.append(staff_id)
+        if status:
+            query += " AND status=?"
+            params.append(status)
+        query += " ORDER BY start_at"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    # ---------- crew validation helpers ----------
+    def _trip_vehicle_id(self, trip_id: str) -> str | None:
+        try:
+            return self.get_trip(trip_id)["vehicle_id"]
+        except KeyError:
+            with self.connect() as conn:
+                row = conn.execute("SELECT vehicle_id FROM scheduled_trips WHERE trip_id=?", (trip_id,)).fetchone()
+            return row["vehicle_id"] if row else None
+
+    _CREW_QUERY = """
+        SELECT tc.*, s.full_name AS staff_name, s.employee_number AS staff_employee_number,
+               s.role AS staff_role, t.route_name, t.status AS trip_status,
+               v.bus_number, v.plate_number
+        FROM trip_crew tc
+        LEFT JOIN staff s ON s.staff_id=tc.staff_id
+        LEFT JOIN trips t ON t.trip_id=tc.trip_id
+        LEFT JOIN vehicles v ON v.vehicle_id=t.vehicle_id
+    """
+
+    def _crew_overlap_warnings(
+        self, staff_id: str, duty_start: str | None, duty_end: str | None, *, exclude_crew_id: str | None
+    ) -> list[str]:
+        """Flag when a staff member is already on duty for an overlapping window.
+
+        Sandbox: conditional warning only; hard concurrency control is deferred to production.
+        """
+        if not duty_start or not duty_end:
+            return []
+        start = parse_timestamp(duty_start)
+        end = parse_timestamp(duty_end)
+        warnings: list[str] = []
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT tc.crew_id, tc.trip_id, tc.position, tc.duty_start, tc.duty_end, tc.status,
+                       t.route_name
+                FROM trip_crew tc
+                LEFT JOIN trips t ON t.trip_id=tc.trip_id
+                WHERE tc.staff_id=? AND tc.status IN ('assigned','checked_in','on_duty')
+                """,
+                (staff_id,),
+            ).fetchall()
+            for row in rows:
+                if exclude_crew_id and row["crew_id"] == exclude_crew_id:
+                    continue
+                if not row["duty_start"] or not row["duty_end"]:
+                    continue
+                o_start = parse_timestamp(row["duty_start"])
+                o_end = parse_timestamp(row["duty_end"])
+                if start < o_end and end > o_start:
+                    warnings.append(
+                        f"staff double-booked: already {row['position']} on trip {row['trip_id']} "
+                        f"({row['route_name'] or 'Unnamed route'}) during overlapping duty window"
+                    )
+        return warnings
+
+    def _crew_certification_warnings(self, staff_id: str, position: str, *, trip_start: str | None) -> list[str]:
+        """Flag missing/expired certification relevant to the crew position."""
+        if not trip_start:
+            return []
+        start = parse_timestamp(trip_start)
+        warnings: list[str] = []
+        required: dict[str, str] = {
+            "primary_driver": "driver_license",
+            "relief_driver": "driver_license",
+            "primary_conductor": "conductor_certificate",
+            "assistant_conductor": "conductor_certificate",
+        }
+        cert_type = required.get(position)
+        if not cert_type:
+            return []
+        certs = self.list_staff_certifications(staff_id=staff_id, cert_type=cert_type, status="active")
+        valid = [c for c in certs if c.get("expires_at") and parse_timestamp(c["expires_at"]) > start]
+        if not certs:
+            warnings.append(f"no active {cert_type} on file for staff member")
+        elif not valid:
+            warnings.append(f"{cert_type} expired or not valid at trip start")
+        return warnings
+
+    def _duty_hours_warnings(self, position: str, duty_start: str | None, duty_end: str | None) -> list[str]:
+        """Flag planned duty hours beyond the sandbox conditional limit."""
+        if not duty_start or not duty_end:
+            return []
+        start = parse_timestamp(duty_start)
+        end = parse_timestamp(duty_end)
+        hours = (end - start).total_seconds() / 3600.0
+        role_key = "driver" if "driver" in position else ("conductor" if "conductor" in position else "default")
+        limit = CREW_MAX_DUTY_HOURS.get(role_key, CREW_MAX_DUTY_HOURS["default"])
+        if hours > limit:
+            warnings: list[str] = [f"planned duty {hours:.1f} h exceeds conditional {limit:.0f} h limit for {role_key}"]
+            return warnings
+        return []
 
     _ASSIGNMENT_QUERY = """
         SELECT a.*, v.bus_number, v.plate_number, v.fleet_number,

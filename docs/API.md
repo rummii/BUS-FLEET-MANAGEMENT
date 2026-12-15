@@ -35,20 +35,46 @@ WS   /v1/realtime
 GET  /v1/informal-stops
 ```
 
-## Registry: staff + assignments
+## Registry: staff + assignments + crew
 
 ```http
 POST /v1/staff
 GET  /v1/staff?role={role}&status={status}
 GET  /v1/staff/{staff_id}
 POST /v1/staff/{staff_id}/status
+POST /v1/staff/{staff_id}/certifications
+GET  /v1/staff/{staff_id}/certifications?cert_type={cert_type}&status={status}
+GET  /v1/staff/{staff_id}/certifications/{cert_id}
+PATCH /v1/staff/{staff_id}/certifications/{cert_id}/status
 POST /v1/assignments
 GET  /v1/assignments?trip_id={trip_id}&vehicle_id={vehicle_id}&status={status}
 GET  /v1/assignments/{assignment_id}
 POST /v1/assignments/{assignment_id}/release
+POST /v1/trips/{trip_id}/crew
+GET  /v1/trips/{trip_id}/crew?staff_id={staff_id}&position={position}&status={status}
+GET  /v1/trips/{trip_id}/crew/{crew_id}
+PATCH /v1/trips/{trip_id}/crew/{crew_id}
+POST /v1/trips/{trip_id}/crew/{crew_id}/check-in
+POST /v1/trips/{trip_id}/crew/{crew_id}/check-out
+PATCH /v1/trips/{trip_id}/crew/{crew_id}/release
+POST /v1/crew/availability
+GET  /v1/crew/availability?staff_id={staff_id}&status={status}
 ```
 
-`staff_id` and `assignment_id` are backend-assigned UUIDs with `staff-` and `assignment-` prefixes. `employee_number` is optional and unique. `trip_assignments` enforces one active assignment per trip and validates that the vehicle matches the scheduled/actual trip, `conductor_id` references staff with role `conductor`, and `driver_id` references staff with role `driver`. Assignments are append-only; release instead of editing. Sandbox auth remains `X-Role`/`X-Actor`, not production OIDC.
+`staff_id` and `assignment_id` are backend-assigned UUIDs with `staff-` and `assignment-` prefixes. `employee_number` is optional and unique. Staff now also carries `employment_type` (`full_time`, `part_time`, `contract`, `casual`), `hire_date`, `base_depot`, and `hourly_rate_minor`.
+
+`trip_assignments` enforces one active assignment per trip and validates that the vehicle matches the scheduled/actual trip, `conductor_id` references staff with role `conductor`, and `driver_id` references staff with role `driver`. Assignments are append-only; release instead of editing.
+
+`trip_crew` lets a trip carry multiple crew members beyond the single conductor/driver assignment: `primary_conductor`, `assistant_conductor`, `primary_driver`, `relief_driver`, `dispatcher`, `trainee`, each with a duty role (`on_board`, `standby`, `relief`), planned duty window, check-in/check-out, and status (`assigned`, `checked_in`, `on_duty`, `checked_out`, `released`, `no_show`). Crew carries conditional warnings only — never hard blocks — because concurrency control is deferred to production:
+- staff double-booking across overlapping duty windows,
+- missing or expired certification relevant to the position (for example `driver_license` for a driver),
+- planned duty hours beyond the sandbox conditional limit (driver 8 h, conductor 10 h, default 10 h).
+
+`staff_certifications` tracks `cert_type` (`driver_license`, `conductor_certificate`, `first_aid`, `defensive_driving`, `passenger_safety`), certificate number, issue/expiry dates, issuing authority, and status (`active`, `expired`, `suspended`, `revoked`).
+
+`crew_availability` records staff availability windows (`available`, `on_duty`, `on_leave`, `unavailable`) optionally linked to a trip.
+
+Sandbox auth remains `X-Role`/`X-Actor`, not production OIDC. Crew/assignment mutations require `fleet_manager`, `dispatcher`, `admin`, or `operator`.
 
 `POST /v1/device/location` fields include `event_id`, `vehicle_id`, `trip_id`, `latitude`, `longitude`, `timestamp`, `received_at`, `accuracy_meters`, `speed_meters_per_second`, `heading_degrees`, `odometer`, `sequence`, `source`, `device_id`, `raw`. Duplicate event returns `inserted=false`; older event doesn't replace newer current. `stale_after_seconds`; output `tracking_status`, `last_updated`, `stale`, `source`, `accuracy`, `speed`, `heading`, `trip`, `route`, `occupancy`, `conditional ETA if implemented`, `unknown`. `not_found`, `no_live_data`, `offline`, `stale`, `no_data`, `no_active_trip`. No invented last + location + speed + heading + accuracy + ETA + occupancy + route.
 
