@@ -719,7 +719,7 @@ class NvrStatusIn(BaseModel):
 
 
 class CameraIn(BaseModel):
-    nvr_id: str
+    nvr_id: str | None = None
     vehicle_id: str
     name: str = Field(min_length=1, max_length=120)
     position: str

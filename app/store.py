@@ -687,7 +687,7 @@ CREATE INDEX IF NOT EXISTS idx_nvr_vehicle ON nvrs(vehicle_id);
 
 CREATE TABLE IF NOT EXISTS nvr_cameras (
     camera_id TEXT PRIMARY KEY,
-    nvr_id TEXT NOT NULL REFERENCES nvrs(nvr_id),
+    nvr_id TEXT REFERENCES nvrs(nvr_id),
     vehicle_id TEXT NOT NULL REFERENCES vehicles(vehicle_id),
     name TEXT NOT NULL,
     position TEXT NOT NULL CHECK(position IN ('doorway','exit','full','narrow')),
@@ -998,6 +998,49 @@ class Store:
                     conn.execute("ALTER TABLE trip_auto_detection_new RENAME TO trip_auto_detection")
                     conn.execute("CREATE INDEX IF NOT EXISTS idx_auto_detect_trip ON trip_auto_detection(trip_id)")
                     conn.execute("CREATE INDEX IF NOT EXISTS idx_auto_detect_vehicle ON trip_auto_detection(vehicle_id, timestamp)")
+            except Exception:
+                pass
+            # Migrate nvr_cameras: make nvr_id nullable (camera can be standalone without an NVR).
+            try:
+                ti = conn.execute("PRAGMA table_info(nvr_cameras)").fetchall()
+                if any(row["name"] == "nvr_id" and row["notnull"] == 1 for row in ti):
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS nvr_cameras_new (
+                            camera_id TEXT PRIMARY KEY,
+                            nvr_id TEXT REFERENCES nvrs(nvr_id),
+                            vehicle_id TEXT NOT NULL REFERENCES vehicles(vehicle_id),
+                            name TEXT NOT NULL,
+                            position TEXT NOT NULL CHECK(position IN ('doorway','exit','full','narrow')),
+                            direction TEXT NOT NULL CHECK(direction IN ('in','out','both')),
+                            rtsp_url TEXT,
+                            stream_type TEXT CHECK(stream_type IN ('rtsp','mjpeg','hls')),
+                            resolution TEXT,
+                            fps REAL CHECK(fps IS NULL OR fps >= 0),
+                            analytics_enabled INTEGER NOT NULL DEFAULT 0,
+                            confidence_threshold REAL CHECK(confidence_threshold IS NULL OR confidence_threshold >= 0 AND confidence_threshold <= 1),
+                            status TEXT NOT NULL DEFAULT 'active',
+                            last_frame_at TEXT,
+                            health_status TEXT,
+                            created_at TEXT NOT NULL,
+                            updated_at TEXT NOT NULL
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO nvr_cameras_new
+                        SELECT camera_id,nvr_id,vehicle_id,name,position,direction,rtsp_url,
+                               stream_type,resolution,fps,analytics_enabled,confidence_threshold,
+                               status,last_frame_at,health_status,created_at,updated_at
+                        FROM nvr_cameras
+                        """
+                    )
+                    conn.execute("DROP TABLE nvr_cameras")
+                    conn.execute("ALTER TABLE nvr_cameras_new RENAME TO nvr_cameras")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_camera_nvr ON nvr_cameras(nvr_id, status)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_camera_vehicle ON nvr_cameras(vehicle_id, status)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_camera_status ON nvr_cameras(status)")
             except Exception:
                 pass
             # Migrate checkpoint_schedules: add vehicle_id column if missing
@@ -1904,7 +1947,7 @@ class Store:
     def register_camera(
         self,
         *,
-        nvr_id: str,
+        nvr_id: str | None = None,
         vehicle_id: str,
         name: str,
         position: str,
@@ -1919,7 +1962,8 @@ class Store:
         camera_id: str | None = None,
         actor: str = "fleet-test",
     ) -> dict[str, Any]:
-        self.get_nvr(nvr_id)
+        if nvr_id:
+            self.get_nvr(nvr_id)
         self.get_vehicle(vehicle_id)
         name = (name or "").strip()
         if not name:
@@ -2038,8 +2082,6 @@ class Store:
         self.get_trip(trip_id)
         self.get_vehicle(vehicle_id)
         camera = self.get_camera(camera_id)
-        if camera["nvr_id"] is None:
-            raise ValueError("camera is not linked to an NVR")
         if camera["status"] != "active":
             raise ValueError("camera is not active")
         require_non_negative(boarding_count, "boarding_count")
@@ -2047,7 +2089,7 @@ class Store:
         if confidence is not None and not (0 <= confidence <= 1):
             raise ValueError("confidence must be between 0 and 1")
         if stopover_id:
-            self.get_trip(trip_id)  # stopover existence checked by caller where applicable
+            self.get_trip(trip_id)
         apc_count_id = new_id("apc")
         occurred_at = timestamp or utc_now()
         with self._lock, self.connect() as conn:

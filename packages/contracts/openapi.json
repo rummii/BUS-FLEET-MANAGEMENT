@@ -8452,7 +8452,14 @@
       "CameraIn": {
         "properties": {
           "nvr_id": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Nvr Id"
           },
           "vehicle_id": {
@@ -8547,7 +8554,6 @@
         },
         "type": "object",
         "required": [
-          "nvr_id",
           "vehicle_id",
           "name",
           "position"

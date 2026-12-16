@@ -134,6 +134,47 @@ def test_camera_register_list_get_and_status(tmp_path: Path) -> None:
     assert bad.status_code == 422
 
 
+def test_camera_register_standalone_without_nvr(tmp_path: Path) -> None:
+    # Camera-first: a PoE camera can register standalone without an NVR.
+    client = client_for(tmp_path)
+    bus = _bus(client)
+
+    camera = client.post(
+        "/v1/nvr/cameras",
+        json={
+            "vehicle_id": bus["vehicle_id"],
+            "name": "Standalone Doorway Camera",
+            "position": "doorway",
+            "direction": "in",
+            "analytics_enabled": True,
+            "status": "active",
+        },
+        headers=HEADERS,
+    ).json()
+    assert camera["camera_id"].startswith("camera-")
+    assert camera["nvr_id"] is None
+    assert camera["vehicle_id"] == bus["vehicle_id"]
+    assert camera["status"] == "active"
+
+    listed = client.get(f"/v1/nvr/cameras?vehicle_id={bus['vehicle_id']}", headers=HEADERS).json()
+    assert any(c["camera_id"] == camera["camera_id"] for c in listed)
+
+    # A standalone camera can still record a CCTV headcount.
+    trip = _trip(client, bus["vehicle_id"])
+    recorded = client.post(
+        f"/v1/trips/{trip['trip_id']}/cctv-headcount",
+        json={
+            "camera_id": camera["camera_id"],
+            "vehicle_id": bus["vehicle_id"],
+            "boarding_count": 2,
+            "alighting_count": 0,
+        },
+        headers=HEADERS,
+    ).json()
+    assert recorded["source"] == "cctv"
+    assert recorded["camera_id"] == camera["camera_id"]
+
+
 def test_cctv_headcount_adapter_records_source_cctv(tmp_path: Path) -> None:
     client = client_for(tmp_path)
     bus = _bus(client)
@@ -183,6 +224,11 @@ def test_cctv_headcount_validation(tmp_path: Path) -> None:
     bus = _bus(client)
     trip = _trip(client, bus["vehicle_id"])
     nvr = client.post("/v1/nvr", json={"name": "NVR", "vehicle_id": bus["vehicle_id"]}, headers=HEADERS).json()
+    camera = client.post(
+        "/v1/nvr/cameras",
+        json={"nvr_id": nvr["nvr_id"], "vehicle_id": bus["vehicle_id"], "name": "Cam", "position": "doorway"},
+        headers=HEADERS,
+    ).json()
 
     # Unknown camera -> 404.
     unknown = client.post(
@@ -192,17 +238,10 @@ def test_cctv_headcount_validation(tmp_path: Path) -> None:
     )
     assert unknown.status_code == 404, unknown.text
 
-    # Camera not linked to an NVR -> 400.
-    orphan = client.post(
-        "/v1/nvr/cameras",
-        json={"nvr_id": nvr["nvr_id"], "vehicle_id": bus["vehicle_id"], "name": "Orphan", "position": "exit"},
-        headers=HEADERS,
-    ).json()
-    # unlink by setting nvr_id null is not supported via API; simulate by using a camera whose NVR link is fine but
-    # test negative count instead.
+    # Negative count -> 422.
     negative = client.post(
         f"/v1/trips/{trip['trip_id']}/cctv-headcount",
-        json={"camera_id": orphan["camera_id"], "vehicle_id": bus["vehicle_id"], "boarding_count": -1},
+        json={"camera_id": camera["camera_id"], "vehicle_id": bus["vehicle_id"], "boarding_count": -1},
         headers=HEADERS,
     )
     assert negative.status_code == 422, negative.text
