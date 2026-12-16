@@ -1,47 +1,55 @@
-# CCTV camera spec — PoE edge primary, NVR optional
+# CCTV camera spec — PoE edge primary, NVR optional, Android USB gateway
 
 **Status:** accepted prototype spec — production deferred  
 **Date:** 2026-12-16  
-**Decision:** ADR-0009 — camera-first (PoE edge primary); NVR optional; Android optional client, not recorder
+**Decisions:** ADR-0009 (camera-first, NVR optional), ADR-0010 (Android Edge Vision Gateway)
 
 ## Purpose
 
-Provide optional electronic headcount corroboration at random provincial stops. PoE cameras mounted at the bus doorway/exit run analytics (line crossing, directional in/out, occupancy) and emit aggregate boarding/alighting/occupancy counts that flow into the existing headcount reconciliation as a `cctv` source, alongside conductor, QR, and sensor counts.
+Provide optional electronic headcount corroboration at random provincial stops. Cameras mounted at the bus doorway/exit run analytics (line crossing, directional in/out, occupancy) and emit aggregate boarding/alighting/occupancy counts that flow into the existing headcount reconciliation as a `cctv` source, alongside conductor, QR, and sensor counts.
+
+Three implementation paths are supported, in priority order:
+
+1. **PoE edge camera (primary, recommended)** — dedicated IP camera over Cat5e/Cat6 PoE.
+2. **Optional NVR** — added only when an operator wants centralized recording/retention.
+3. **Android Edge Vision Gateway (budget)** — Android smartphone + Hikvision DS-U02 USB webcam via powered USB-C OTG PD hub, running on-device inference and JSON-only uplink.
 
 CCTV is **corroborating only**: it never authorizes payment, revenue, safety, capacity release, or mechanical decisions. Unknown count stays unknown; never zero. No invented values.
 
 ## Architecture
 
 ```
-PoE camera at doorway/exit
-        | one Cat5e/Cat6 cable: 802.3af/at power + Ethernet data
-        v
-PoE switch (or PoE injector) on bus LAN
-        | Ethernet
-        v
-Bus router / gateway
-        | LAN (VLAN, separate from passenger Wi-Fi)
-        v
-Camera analytics (edge)  --->  optional NVR (centralized recording/retention)
-        | aggregate counts only
-        v
-CCTV headcount adapter stub  -->  POST /v1/trips/{trip_id}/cctv-headcount
-        | source='cctv', camera_id
-        v
-store.record_apc_count(...)  -->  apc_counts
-        v
-Headcount reconciliation (conductor vs CCTV source disagreement)
+Path 1 — PoE edge camera                      Path 3 — Android USB gateway
+Camera (doorway/exit)                         Android phone + Hikvision DS-U02
+   |                                           | USB-C OTG PD hub
+   | Cat5e/Cat6 (802.3af/at PoE)               | USB UVC (MJPEG 720p)
+   v                                           v
+PoE switch on bus LAN                        Android edge app (TFLite 3-5 FPS)
+   |                                           | aggregate JSON only
+   v                                           v
+Bus router / gateway (LAN VLAN) -----------> 4G/LTE / Wi-Fi
+   |                                           |
+   | Ethernet                                  v
+   v                                   POST /v1/trips/{trip_id}/cctv-headcount
+optional NVR <--- aggregate counts only       | source='cctv', camera_id
+   |                                           v
+   v                                  store.record_apc_count(...) --> apc_counts
+   v                                               v
+CCTV headcount adapter stub --> POST /v1/trips/{trip_id}/cctv-headcount   Headcount reconciliation
+   | source='cctv', camera_id                       (conductor vs CCTV source disagreement)
+   v
+store.record_apc_count(...) --> apc_counts
 ```
 
-- **Camera = primary device.** The camera registers itself (or is registered by the operator) in the camera registry. It records locally to edge SD card and/or sends counts to the backend.
-- **NVR = optional.** Only added when an operator wants centralized recording, retention enforcement, or multi-camera management. A camera can operate standalone without an NVR (`nvr_id` nullable).
-- **Android = optional client/viewer only.** May view camera health/status or receive count events; never records video; never the system of record.
-- **No raw video, no facial recognition, no personal identity, no PII in the event log.** Only aggregate counts + camera position/direction + confidence + timestamp.
-- **No real-time video through the sandbox backend.** The sandbox adapter stub accepts a count via API; it does not ingest RTSP/ONVIF streams or manage recording.
+- **Camera = primary device** (in all three paths). Registers in the camera registry (`nvr_cameras`), standalone or linked to an optional NVR.
+- **NVR = optional.** Only for centralized recording/retention. A camera can operate standalone without an NVR (`nvr_id` nullable).
+- **Android gateway = alternative primary device.** The Android phone is the edge compute + uplink; it never records raw video to the backend. It may optionally expose an on-demand WebRTC live view (`START_STREAM`/`STOP_STREAM`) — production-deferred.
+- **No facial recognition, no personal identity, no raw video/PII in the event log.** Only aggregate counts + camera position/direction + confidence + timestamp.
+- **No real-time video through the sandbox backend.** The sandbox adapter stub accepts a count via API; it does not ingest RTSP/ONVIF/USB streams or manage recording.
 
-## How a PoE camera connects to the application
+## How each camera type connects to the application
 
-### 1. Physical layer (on the bus)
+### Path 1 — PoE camera (recommended)
 
 ```
 Camera (doorway/exit)
@@ -63,24 +71,79 @@ Backend application (sandbox API / production adapter)
 - Camera mounts at the doorway or exit, wired through the bus harness to the PoE switch near the dashboard.
 - Camera gets an IP address via DHCP (or static) on the bus LAN.
 
-### 2. Network / camera layer
+### Path 3 — Android Edge Vision Gateway (budget)
 
-The camera exposes:
-- **HTTP** — device configuration and management
-- **RTSP / ONVIF / MJPEG / HLS** — video stream (production only; not ingested by sandbox)
-- **Analytics API / event webhook** — aggregate counts: `boarding_count`, `alighting_count`, `occupancy`, `confidence`, `timestamp`, `direction` (in/out/both)
+```
+Hikvision DS-U02 USB webcam
+   |
+   | USB UVC (MJPEG 720p @ 15–30fps)
+   v
+Powered USB-C OTG PD charging hub — powered from bus 12/24V DC
+   |
+   | USB-C
+   v
+Android smartphone (API 29+)
+   | Kotlin edge app:
+   | - CameraSourceAdapter (HikvisionUvcCameraAdapter / SandboxCameraAdapter)
+   | - TensorFlow Lite on-device inference (3–5 FPS)
+   | - Line-crossing / zone-occupancy tracking
+   | - GPS + device health telemetry
+   v
+   | 4G/LTE or bus Wi-Fi (JSON only, no raw video)
+   v
+POST /v1/trips/{trip_id}/cctv-headcount  (source='cctv', camera_id)
+```
 
-The backend application **never receives raw video frames**. It only receives aggregate count JSON.
+### Adapter pattern (sandbox vs production)
 
-### 3. Application layer (sandbox vs production)
+```kotlin
+interface CameraSourceAdapter {
+    fun frames(): Flow<VideoFrame>
+    fun health(): StateFlow<CameraHealth>
+}
 
-| Layer | Sandbox (now) | Production (deferred) |
-|---|---|---|
-| Camera registration | `POST /v1/nvr/cameras` — camera registered standalone or linked to an optional NVR | Same registry; camera provisioning |
-| Video / stream | Not ingested | RTSP/ONVIF/MJPEG/HLS to NVR or edge analytics |
-| Count delivery | Adapter stub: `POST /v1/trips/{trip_id}/cctv-headcount` with JSON count | Camera pushes webhook, or adapter polls ONVIF event / RTSP analytics metadata |
-| Storage | Edge SD (camera) — not modeled in sandbox | Edge SD and/or NVR central storage with `retention_days` |
-| Backend storage | `apc_counts` with `source='cctv'`, `camera_id` | Same; counts reconciled vs conductor/QR/sensor |
+class SandboxCameraAdapter : CameraSourceAdapter {
+    // Reads local MP4 loop files or static test images from assets/storage
+    // Simulates bus boarding/cabin traffic without physical hardware
+}
+
+class HikvisionUvcCameraAdapter : CameraSourceAdapter {
+    // Uses libuvc / AndroidUSBCamera via android.hardware.usb.UsbManager
+    // Requests USB permission on USB_DEVICE_ATTACHED
+    // Handles USB disconnect/reconnect (engine cranking, voltage dips)
+    // MJPEG capture at 1280x720 with 640x480 fallback
+    // UVC controls: exposure/brightness for low-light night routes
+}
+```
+
+Edge inference emits structured JSON:
+
+```json
+{
+  "bus_id": "BUS-001",
+  "timestamp_utc": "2026-12-16T02:00:00Z",
+  "camera_adapter": "HIKVISION_DS_U02_UVC",
+  "camera_status": "ONLINE",
+  "metrics": {
+    "cabin_occupancy": 24,
+    "entries_delta": 2,
+    "exits_delta": 0
+  },
+  "gps": {
+    "lat": 14.4081,
+    "lng": 121.0415,
+    "speed_kph": 38.5
+  },
+  "device_health": {
+    "battery_pct": 82,
+    "is_charging": true,
+    "cpu_temp_c": 41.2,
+    "network_type": "4G_LTE"
+  }
+}
+```
+
+This maps to the sandbox `cctv-headcount` endpoint: `camera_id` = Android serial / USB camera ID, `boarding_count` = `entries_delta`, `alighting_count` = `exits_delta`, `confidence` from detection confidence, `source='cctv'`.
 
 ## Data model
 
@@ -88,13 +151,13 @@ The backend application **never receives raw video frames**. It only receives ag
 
 | Column | Type | Notes |
 |---|---|---|
-| camera_id | TEXT PK | `camera-` prefix, backend-assigned |
-| nvr_id | TEXT FK (nullable) | owning NVR — **optional**, camera can be standalone |
+| camera_id | TEXT PK | `camera-` prefix, backend-assigned; Android serial or USB camera ID for gateway |
+| nvr_id | TEXT FK (nullable) | owning NVR — **optional**, camera/gateway can be standalone |
 | vehicle_id | TEXT FK | bus the camera serves |
 | name | TEXT | human-readable camera name |
 | position | TEXT | `doorway`, `exit`, `full`, `narrow` |
 | direction | TEXT | `in`, `out`, `both` |
-| rtsp_url, stream_type | TEXT | `rtsp`, `mjpeg`, `hls` (production) |
+| rtsp_url, stream_type | TEXT | `rtsp`, `mjpeg`, `hls` (production PoE) |
 | resolution, fps | TEXT/INT | stream settings (production) |
 | analytics_enabled | INTEGER | 0/1 line crossing + occupancy |
 | confidence_threshold | REAL | 0–1 |
@@ -130,12 +193,12 @@ All endpoints require `fleet_manager`, `dispatcher`, `admin`, or `operator`.
 ```http
 POST   /v1/nvr/cameras
 body: {
-  "nvr_id": "...",              # optional; camera can be standalone
+  "nvr_id": "...",              # optional; camera/gateway can be standalone
   "vehicle_id": "...",          # required
   "name": "...",                # required
   "position": "doorway",        # doorway | exit | full | narrow
   "direction": "in",            # in | out | both
-  "rtsp_url": "...",            # optional (production)
+  "rtsp_url": "...",            # optional (production PoE)
   "stream_type": "rtsp",        # optional
   "resolution": "1920x1080",    # optional
   "fps": 15.0,                  # optional
@@ -208,7 +271,7 @@ Source disagreement is flagged, not resolved silently. Counts remain conditional
 ## Privacy + retention + safety
 
 - **No facial recognition.** No personal identity, no license plates as identifiers, no raw video frames in the event log or sandbox.
-- **Retention:** footage retention is an operator policy decision (stored on NVR `retention_days`, or camera edge policy when standalone). The sandbox stores only count events; video retention is production-deferred.
+- **Retention:** footage retention is an operator policy decision (stored on NVR `retention_days`, or camera/gateway edge policy when standalone). The sandbox stores only count events; video retention is production-deferred.
 - **Access:** count events are read-only for auditors/finance/fleet; camera/NVR registry is writeable by fleet_manager/dispatcher/admin/operator.
 - **No safety claim:** CCTV cannot certify door safety, passenger safety, or mechanical condition. It is a count corroboration source only.
 
@@ -218,10 +281,11 @@ Source disagreement is flagged, not resolved silently. Counts remain conditional
 |---|---|---|
 | Camera registry | ✅ implemented stub | vendor selection, provisioning |
 | Standalone PoE camera | ✅ registry + adapter stub | PoE switch + camera install |
+| Android Edge Vision Gateway | ✅ registry accepts `camera_id` uplink | Kotlin app + TFLite + USB UVC + WebRTC |
 | NVR (optional) | ✅ registry stub | centralized recording + retention |
 | RTSP/ONVIF/MJPEG/HLS ingestion | ❌ not implemented | NVR + camera integration |
-| Edge SD recording | ❌ not implemented | camera local storage |
-| CCTV analytics (line crossing, occupancy) | ❌ not implemented | camera/NVR vendor analytics |
+| Edge SD / Android local recording | ❌ not implemented | camera/gateway local storage |
+| CCTV analytics (line crossing, occupancy) | ❌ not implemented | camera/NVR/vendor analytics or on-device TFLite |
 | Headcount counts into reconciliation | ✅ adapter stub | live analytics → counts |
 | Retention, privacy, calibration, accuracy testing | ❌ not implemented | operator policy + independent test |
 
@@ -229,6 +293,6 @@ Source disagreement is flagged, not resolved silently. Counts remain conditional
 
 - Registry CRUD + status transitions are tested with the in-memory SQLite sandbox.
 - CCTV headcount adapter validation (unknown camera → 404, inactive camera → 400, negative count → 422) is tested.
-- Camera can register standalone without an NVR.
+- Camera can register standalone without an NVR (supports Android gateway).
 - Counts are recorded with `source='cctv'` and reconcile via existing source-disagreement rules.
 - No real camera, NVR, stream, or Android device is used. No production claims.
