@@ -1,5 +1,15 @@
 # Changelog
 
+## Condition-based maintenance plan + reminders — 2026-12-16
+
+- New `vehicle_maintenance_plan` table: onboarding record with bus type, current odometer/engine hours, last service details, and service intervals (oil change, service, tire rotation, brake inspection, full inspection). Next due km computed from current odometer + interval.
+- New `service_reminders` table: individual reminders with due odometer, km remaining, and status (pending, acknowledged, completed, overdue, cancelled).
+- New endpoints: `POST/GET /v1/vehicles/{vehicle_id}/maintenance-plan`, `GET /v1/vehicles/{vehicle_id}/maintenance-plans`, `PATCH /v1/maintenance-plans/{plan_id}`, `POST/GET /v1/vehicles/{vehicle_id}/maintenance-reminders`, `GET /v1/fleet/maintenance-reminders`, `GET/PATCH /v1/maintenance-reminders/{reminder_id}`.
+- New `POST /v1/vehicles/{vehicle_id}/maintenance-schedule-report` returning an assistive AI maintenance schedule report with labelled sections, km remaining per service type, plain-language findings, and summary. All findings are conditional recommendations; a qualified mechanic must review and approve before any work.
+- New `build_maintenance_schedule_report()` shaper in `app/reporting.py` with honesty rules: unknown stays unknown, no invented values, no unknown→zero.
+- Odometer updates on the plan recompute remaining km against stored due km. Ready for OBD/CAN-bus integration in production (sandbox accepts manual entry).
+- 62 automated tests passing; docs + contract validation gates pass.
+
 ## Signed immutable report snapshots — 2026-12-16
 
 - New `POST /v1/reports/{report_id}/snapshot` creating a signed immutable snapshot of a report version: payload canonicalised, SHA-256 hashed, signed with HMAC-SHA256. Returns `snapshot_id`, `payload_hash`, `signature`, `signing_key_id`, `signed_at`.

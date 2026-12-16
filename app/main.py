@@ -1642,6 +1642,83 @@ def list_report_snapshots_endpoint(report_id: str) -> dict[str, Any]:
     return {"report_id": report_id, "snapshots": snapshots, "count": len(snapshots)}
 
 
+# ---------- Maintenance plan + reminders (condition-based TBO) ----------
+
+@app.post("/v1/vehicles/{vehicle_id}/maintenance-plan")
+def register_maintenance_plan(vehicle_id: str, payload: MaintenancePlanIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator", "mechanic"})
+    return store.register_maintenance_plan(vehicle_id=vehicle_id, actor=user, **payload.model_dump())
+
+
+@app.get("/v1/vehicles/{vehicle_id}/maintenance-plan")
+def get_maintenance_plan_endpoint(vehicle_id: str) -> dict[str, Any]:
+    plans = store.list_maintenance_plans(vehicle_id=vehicle_id)
+    if not plans:
+        raise HTTPException(status_code=404, detail="no maintenance plan on file for this vehicle")
+    return plans[0]
+
+
+@app.get("/v1/vehicles/{vehicle_id}/maintenance-plans")
+def list_maintenance_plans_endpoint(
+    vehicle_id: str, status: str | None = None, bus_type: str | None = None
+) -> list[dict[str, Any]]:
+    return store.list_maintenance_plans(vehicle_id=vehicle_id, status=status, bus_type=bus_type)
+
+
+@app.patch("/v1/maintenance-plans/{plan_id}")
+def update_maintenance_plan_endpoint(
+    plan_id: str, payload: MaintenancePlanUpdateIn, request: Request
+) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator", "mechanic"})
+    return store.update_maintenance_plan(plan_id, actor=user, **payload.model_dump(exclude_unset=True))
+
+
+@app.post("/v1/vehicles/{vehicle_id}/maintenance-reminders")
+def create_service_reminder_endpoint(
+    vehicle_id: str, payload: ServiceReminderIn, request: Request
+) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator", "mechanic"})
+    return store.create_service_reminder(vehicle_id=vehicle_id, actor=user, **payload.model_dump())
+
+
+@app.get("/v1/vehicles/{vehicle_id}/maintenance-reminders")
+def list_service_reminders_endpoint(
+    vehicle_id: str,
+    status: str | None = None,
+    reminder_type: str | None = None,
+) -> list[dict[str, Any]]:
+    return store.list_service_reminders(vehicle_id=vehicle_id, status=status, reminder_type=reminder_type)
+
+
+@app.get("/v1/fleet/maintenance-reminders")
+def list_fleet_service_reminders_endpoint(
+    status: str | None = None,
+    reminder_type: str | None = None,
+) -> list[dict[str, Any]]:
+    return store.list_service_reminders(status=status, reminder_type=reminder_type)
+
+
+@app.get("/v1/maintenance-reminders/{reminder_id}")
+def get_service_reminder_endpoint(reminder_id: str) -> dict[str, Any]:
+    return store.get_service_reminder(reminder_id)
+
+
+@app.patch("/v1/maintenance-reminders/{reminder_id}")
+def update_service_reminder_endpoint(
+    reminder_id: str, payload: ServiceReminderUpdateIn, request: Request
+) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator", "mechanic"})
+    return store.update_service_reminder(reminder_id, actor=user, **payload.model_dump(exclude_unset=True))
+
+
+@app.post("/v1/vehicles/{vehicle_id}/maintenance-schedule-report")
+def build_maintenance_schedule_report_endpoint(
+    vehicle_id: str, payload: MaintenanceScheduleReportIn, request: Request
+) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator", "mechanic"})
+    return store.build_maintenance_schedule_report(plan_id=payload.plan_id, currency=payload.currency)
+
+
 @app.post("/v1/maintenance/work-orders/{work_order_id}/schedule")
 def schedule_work_order(work_order_id: str, request: Request) -> dict[str, Any]:
     user = require_role(request, MAINTENANCE_ROLES)

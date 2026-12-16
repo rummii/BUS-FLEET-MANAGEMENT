@@ -7,6 +7,7 @@ from .domain import COMPONENT_TYPES, STOPOVER_TYPES
 from .store import (
     ASSIGNMENT_TYPES,
     AVAILABILITY_STATUSES,
+    BUS_TYPES,
     CAMERA_DIRECTIONS,
     CAMERA_POSITIONS,
     CAMERA_STATUSES,
@@ -17,7 +18,10 @@ from .store import (
     CERT_STATUSES,
     CERT_TYPES,
     EMPLOYMENT_TYPES,
+    MAINTENANCE_PLAN_TYPES,
     NVR_STATUSES,
+    REMINDER_STATUSES,
+    REMINDER_TYPES,
     STAFF_ROLES,
     STAFF_STATUSES,
 )
@@ -795,3 +799,77 @@ class ReportSnapshotIn(BaseModel):
 
 class ReportSnapshotVerifyIn(BaseModel):
     pass
+
+
+# ---------- Maintenance plan + reminders ----------
+
+class MaintenancePlanIn(BaseModel):
+    bus_type: str
+    manufacturer: str | None = Field(default=None, max_length=80)
+    model: str | None = Field(default=None, max_length=80)
+    year: int | None = Field(default=None, ge=1900)
+    current_odometer_km: float | None = Field(default=None, ge=0)
+    current_engine_hours: float | None = Field(default=None, ge=0)
+    last_service_at: str | None = None
+    last_service_odometer_km: float | None = Field(default=None, ge=0)
+    last_service_engine_hours: float | None = Field(default=None, ge=0)
+    oil_change_interval_km: float | None = Field(default=None, ge=0)
+    oil_change_interval_hours: float | None = Field(default=None, ge=0)
+    oil_change_interval_days: int | None = Field(default=None, ge=0)
+    service_interval_km: float | None = Field(default=None, ge=0)
+    service_interval_days: int | None = Field(default=None, ge=0)
+    tire_rotation_interval_km: float | None = Field(default=None, ge=0)
+    brake_inspection_interval_km: float | None = Field(default=None, ge=0)
+    notes: str | None = None
+
+    @field_validator("bus_type")
+    @classmethod
+    def valid_bus_type(cls, value: str) -> str:
+        if value not in BUS_TYPES:
+            raise ValueError("invalid bus_type")
+        return value
+
+
+class MaintenancePlanUpdateIn(BaseModel):
+    current_odometer_km: float | None = Field(default=None, ge=0)
+    current_engine_hours: float | None = Field(default=None, ge=0)
+    last_service_at: str | None = None
+    last_service_odometer_km: float | None = Field(default=None, ge=0)
+    last_service_engine_hours: float | None = Field(default=None, ge=0)
+    notes: str | None = None
+
+
+class ServiceReminderIn(BaseModel):
+    plan_id: str | None = None
+    reminder_type: str
+    description: str = Field(min_length=1, max_length=200)
+    due_odometer_km: float | None = Field(default=None, ge=0)
+    due_date: str | None = None
+    current_odometer_km_at_creation: float | None = Field(default=None, ge=0)
+    notes: str | None = None
+
+    @field_validator("reminder_type")
+    @classmethod
+    def valid_reminder_type(cls, value: str) -> str:
+        if value not in REMINDER_TYPES:
+            raise ValueError("invalid reminder_type")
+        return value
+
+
+class ServiceReminderUpdateIn(BaseModel):
+    status: str | None = None
+    acknowledged_by: str | None = Field(default=None, max_length=120)
+    completed_by: str | None = Field(default=None, max_length=120)
+    notes: str | None = None
+
+    @field_validator("status")
+    @classmethod
+    def valid_status(cls, value: str | None) -> str | None:
+        if value is not None and value not in REMINDER_STATUSES:
+            raise ValueError("invalid status")
+        return value
+
+
+class MaintenanceScheduleReportIn(BaseModel):
+    plan_id: str
+    currency: str = "PHP"

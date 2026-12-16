@@ -242,3 +242,18 @@ POST /v1/maintenance/ai-report...
 `GET /v1/reports/{report_id}/snapshot/{snapshot_id}/verify` recomputes the HMAC and returns `valid: true/false` plus `signing_key_id` and `signed_at`.
 `GET /v1/reports/{report_id}/snapshots` lists all snapshots for a report.
 Sandbox signing key is `BUS_FLEET_SANDBOX_TOKEN`; production should use a KMS/HSM-backed key with rotation.
+
+`POST /v1/vehicles/{vehicle_id}/maintenance-plan` creates a condition-based maintenance plan at vehicle onboarding. Fields include bus type, manufacturer, model, year, current odometer/engine hours, last service details, and service intervals (oil change, general service, tire rotation, brake inspection, full inspection). The system computes next due km for each service type from current odometer + interval.
+
+`GET /v1/vehicles/{vehicle_id}/maintenance-plan` returns the current plan for a vehicle.
+`GET /v1/vehicles/{vehicle_id}/maintenance-plans` lists all plans for a vehicle.
+`PATCH /v1/maintenance-plans/{plan_id}` updates odometer, service details, or notes (e.g., after a service is completed).
+
+`POST /v1/vehicles/{vehicle_id}/maintenance-reminders` creates a service reminder tied to a plan, with due odometer and optional due date. `km_remaining` is computed as `due_odometer_km - current_odometer_km_at_creation`.
+
+`GET /v1/vehicles/{vehicle_id}/maintenance-reminders` lists reminders for a vehicle.
+`GET /v1/fleet/maintenance-reminders` lists fleet-wide reminders (optionally filtered by status or type).
+`GET /v1/maintenance-reminders/{reminder_id}` returns a single reminder.
+`PATCH /v1/maintenance-reminders/{reminder_id}` updates status (pending, acknowledged, completed, overdue, cancelled).
+
+`POST /v1/vehicles/{vehicle_id}/maintenance-schedule-report?currency=PHP` generates an assistive AI maintenance schedule report. Returns labelled sections with km remaining per service type, plain-language findings (e.g., "Oil change: 5,000 km remaining", "Oil change: Due now"), and a summary. All findings are conditional recommendations — a qualified mechanic must review and approve before any work is ordered. Unknown intervals read as "Not recorded", never zero.

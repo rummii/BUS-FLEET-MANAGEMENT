@@ -883,6 +883,59 @@ CREATE TRIGGER IF NOT EXISTS report_snapshots_no_update BEFORE UPDATE ON report_
 BEGIN SELECT RAISE(ABORT,'report snapshots are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS report_snapshots_no_delete BEFORE DELETE ON report_snapshots
 BEGIN SELECT RAISE(ABORT,'report snapshots are immutable'); END;
+
+CREATE TABLE IF NOT EXISTS vehicle_maintenance_plan (
+    plan_id TEXT PRIMARY KEY,
+    vehicle_id TEXT NOT NULL REFERENCES vehicles(vehicle_id),
+    bus_type TEXT NOT NULL,
+    manufacturer TEXT,
+    model TEXT,
+    year INTEGER CHECK(year IS NULL OR year >= 1900),
+    current_odometer_km REAL CHECK(current_odometer_km IS NULL OR current_odometer_km >= 0),
+    current_engine_hours REAL CHECK(current_engine_hours IS NULL OR current_engine_hours >= 0),
+    last_service_at TEXT,
+    last_service_odometer_km REAL CHECK(last_service_odometer_km IS NULL OR last_service_odometer_km >= 0),
+    last_service_engine_hours REAL CHECK(last_service_engine_hours IS NULL OR last_service_engine_hours >= 0),
+    oil_change_interval_km REAL CHECK(oil_change_interval_km IS NULL OR oil_change_interval_km >= 0),
+    oil_change_interval_hours REAL CHECK(oil_change_interval_hours IS NULL OR oil_change_interval_hours >= 0),
+    oil_change_interval_days INTEGER CHECK(oil_change_interval_days IS NULL OR oil_change_interval_days >= 0),
+    service_interval_km REAL CHECK(service_interval_km IS NULL OR service_interval_km >= 0),
+    service_interval_days INTEGER CHECK(service_interval_days IS NULL OR service_interval_days >= 0),
+    tire_rotation_interval_km REAL CHECK(tire_rotation_interval_km IS NULL OR tire_rotation_interval_km >= 0),
+    brake_inspection_interval_km REAL CHECK(brake_inspection_interval_km IS NULL OR brake_inspection_interval_km >= 0),
+    next_oil_change_due_km REAL,
+    next_service_due_km REAL,
+    next_tire_rotation_due_km REAL,
+    next_brake_inspection_due_km REAL,
+    status TEXT NOT NULL DEFAULT 'active',
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_maintenance_plan_vehicle ON vehicle_maintenance_plan(vehicle_id);
+CREATE INDEX IF NOT EXISTS idx_maintenance_plan_status ON vehicle_maintenance_plan(status);
+
+CREATE TABLE IF NOT EXISTS service_reminders (
+    reminder_id TEXT PRIMARY KEY,
+    vehicle_id TEXT NOT NULL REFERENCES vehicles(vehicle_id),
+    plan_id TEXT REFERENCES vehicle_maintenance_plan(plan_id),
+    reminder_type TEXT NOT NULL,
+    description TEXT NOT NULL,
+    due_odometer_km REAL CHECK(due_odometer_km IS NULL OR due_odometer_km >= 0),
+    due_date TEXT,
+    current_odometer_km_at_creation REAL CHECK(current_odometer_km_at_creation IS NULL OR current_odometer_km_at_creation >= 0),
+    km_remaining REAL CHECK(km_remaining IS NULL OR km_remaining >= 0),
+    status TEXT NOT NULL DEFAULT 'pending',
+    acknowledged_at TEXT,
+    acknowledged_by TEXT,
+    completed_at TEXT,
+    completed_by TEXT,
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_service_reminders_vehicle ON service_reminders(vehicle_id, status);
+CREATE INDEX IF NOT EXISTS idx_service_reminders_due ON service_reminders(due_odometer_km, status);
 """
 
 SEED_ACCOUNTS = [
@@ -933,6 +986,11 @@ CAMERA_STATUSES = {"active", "offline", "maintenance", "retired"}
 CAMERA_POSITIONS = {"doorway", "exit", "full", "narrow"}
 CAMERA_DIRECTIONS = {"in", "out", "both"}
 CAMERA_STREAM_TYPES = {"rtsp", "mjpeg", "hls"}
+
+MAINTENANCE_PLAN_TYPES = {"oil_change", "service", "tire_rotation", "brake_inspection", "full_inspection"}
+REMINDER_TYPES = {"oil_change", "service", "tire_rotation", "brake_inspection", "full_inspection"}
+REMINDER_STATUSES = {"pending", "acknowledged", "completed", "overdue", "cancelled"}
+BUS_TYPES = {"minibus", "standard", "coach", "double_decker", "electric", "hybrid"}
 
 class Store:
     def __init__(self, db_path: str | os.PathLike[str] | None = None):
@@ -1858,7 +1916,331 @@ class Store:
             rows = conn.execute(query, params).fetchall()
         return [dict(row) for row in rows]
 
-    # ---------- registry: NVR + cameras ----------
+    # ---------- registry: vehicle maintenance plans + reminders ----------
+    def register_maintenance_plan(
+        self,
+        *,
+        vehicle_id: str,
+        bus_type: str,
+        manufacturer: str | None = None,
+        model: str | None = None,
+        year: int | None = None,
+        current_odometer_km: float | None = None,
+        current_engine_hours: float | None = None,
+        last_service_at: str | None = None,
+        last_service_odometer_km: float | None = None,
+        last_service_engine_hours: float | None = None,
+        oil_change_interval_km: float | None = None,
+        oil_change_interval_hours: float | None = None,
+        oil_change_interval_days: int | None = None,
+        service_interval_km: float | None = None,
+        service_interval_days: int | None = None,
+        tire_rotation_interval_km: float | None = None,
+        brake_inspection_interval_km: float | None = None,
+        notes: str | None = None,
+        plan_id: str | None = None,
+        actor: str = "fleet-test",
+    ) -> dict[str, Any]:
+        self.get_vehicle(vehicle_id)
+        if bus_type not in BUS_TYPES:
+            raise ValueError("invalid bus_type")
+        if year is not None and year < 1900:
+            raise ValueError("invalid year")
+        if current_odometer_km is not None and current_odometer_km < 0:
+            raise ValueError("current_odometer_km cannot be negative")
+        if current_engine_hours is not None and current_engine_hours < 0:
+            raise ValueError("current_engine_hours cannot be negative")
+        if last_service_odometer_km is not None and last_service_odometer_km < 0:
+            raise ValueError("last_service_odometer_km cannot be negative")
+        if last_service_engine_hours is not None and last_service_engine_hours < 0:
+            raise ValueError("last_service_engine_hours cannot be negative")
+        if oil_change_interval_km is not None and oil_change_interval_km < 0:
+            raise ValueError("oil_change_interval_km cannot be negative")
+        if oil_change_interval_hours is not None and oil_change_interval_hours < 0:
+            raise ValueError("oil_change_interval_hours cannot be negative")
+        if oil_change_interval_days is not None and oil_change_interval_days < 0:
+            raise ValueError("oil_change_interval_days cannot be negative")
+        if service_interval_km is not None and service_interval_km < 0:
+            raise ValueError("service_interval_km cannot be negative")
+        if service_interval_days is not None and service_interval_days < 0:
+            raise ValueError("service_interval_days cannot be negative")
+        if tire_rotation_interval_km is not None and tire_rotation_interval_km < 0:
+            raise ValueError("tire_rotation_interval_km cannot be negative")
+        if brake_inspection_interval_km is not None and brake_inspection_interval_km < 0:
+            raise ValueError("brake_inspection_interval_km cannot be negative")
+        if last_service_at:
+            parse_timestamp(last_service_at)
+        plan_id = plan_id or new_id("plan")
+        now = utc_now()
+        # Compute due km based on current odometer + interval
+        next_oil_change_due_km = None
+        next_service_due_km = None
+        next_tire_rotation_due_km = None
+        next_brake_inspection_due_km = None
+        if current_odometer_km is not None:
+            if oil_change_interval_km is not None:
+                next_oil_change_due_km = current_odometer_km + oil_change_interval_km
+            if service_interval_km is not None:
+                next_service_due_km = current_odometer_km + service_interval_km
+            if tire_rotation_interval_km is not None:
+                next_tire_rotation_due_km = current_odometer_km + tire_rotation_interval_km
+            if brake_inspection_interval_km is not None:
+                next_brake_inspection_due_km = current_odometer_km + brake_inspection_interval_km
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO vehicle_maintenance_plan(
+                    plan_id,vehicle_id,bus_type,manufacturer,model,year,
+                    current_odometer_km,current_engine_hours,
+                    last_service_at,last_service_odometer_km,last_service_engine_hours,
+                    oil_change_interval_km,oil_change_interval_hours,oil_change_interval_days,
+                    service_interval_km,service_interval_days,
+                    tire_rotation_interval_km,brake_inspection_interval_km,
+                    next_oil_change_due_km,next_service_due_km,
+                    next_tire_rotation_due_km,next_brake_inspection_due_km,
+                    status,notes,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    plan_id, vehicle_id, bus_type, manufacturer, model, year,
+                    current_odometer_km, current_engine_hours,
+                    last_service_at, last_service_odometer_km, last_service_engine_hours,
+                    oil_change_interval_km, oil_change_interval_hours, oil_change_interval_days,
+                    service_interval_km, service_interval_days,
+                    tire_rotation_interval_km, brake_inspection_interval_km,
+                    next_oil_change_due_km, next_service_due_km,
+                    next_tire_rotation_due_km, next_brake_inspection_due_km,
+                    "active", notes, now, now,
+                ),
+            )
+        result = self.get_maintenance_plan(plan_id)
+        self.audit(
+            "maintenance.plan_created",
+            actor=actor,
+            payload={"plan_id": plan_id, "vehicle_id": vehicle_id, "bus_type": bus_type},
+            vehicle_id=vehicle_id,
+        )
+        return result
+
+    def get_maintenance_plan(self, plan_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM vehicle_maintenance_plan WHERE plan_id=?", (plan_id,)).fetchone()
+        if not row:
+            raise KeyError("maintenance plan not found")
+        return dict(row)
+
+    def list_maintenance_plans(
+        self, *, vehicle_id: str | None = None, status: str | None = None, bus_type: str | None = None
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM vehicle_maintenance_plan WHERE 1=1"
+        params: list[Any] = []
+        if vehicle_id:
+            query += " AND vehicle_id=?"
+            params.append(vehicle_id)
+        if status:
+            if status not in REMINDER_STATUSES:
+                raise ValueError("invalid status")
+            query += " AND status=?"
+            params.append(status)
+        if bus_type:
+            if bus_type not in BUS_TYPES:
+                raise ValueError("invalid bus_type")
+            query += " AND bus_type=?"
+            params.append(bus_type)
+        query += " ORDER BY created_at DESC"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_maintenance_plan(
+        self,
+        plan_id: str,
+        *,
+        current_odometer_km: float | None = None,
+        current_engine_hours: float | None = None,
+        last_service_at: str | None = None,
+        last_service_odometer_km: float | None = None,
+        last_service_engine_hours: float | None = None,
+        notes: str | None = None,
+        actor: str = "fleet-test",
+    ) -> dict[str, Any]:
+        plan = self.get_maintenance_plan(plan_id)
+        if last_service_at:
+            parse_timestamp(last_service_at)
+        if current_odometer_km is not None and current_odometer_km < 0:
+            raise ValueError("current_odometer_km cannot be negative")
+        if current_engine_hours is not None and current_engine_hours < 0:
+            raise ValueError("current_engine_hours cannot be negative")
+        if last_service_odometer_km is not None and last_service_odometer_km < 0:
+            raise ValueError("last_service_odometer_km cannot be negative")
+        if last_service_engine_hours is not None and last_service_engine_hours < 0:
+            raise ValueError("last_service_engine_hours cannot be negative")
+        fields = []
+        params: list[Any] = []
+        if current_odometer_km is not None:
+            fields.append("current_odometer_km=?"); params.append(current_odometer_km)
+        if current_engine_hours is not None:
+            fields.append("current_engine_hours=?"); params.append(current_engine_hours)
+        if last_service_at is not None:
+            fields.append("last_service_at=?"); params.append(last_service_at)
+        if last_service_odometer_km is not None:
+            fields.append("last_service_odometer_km=?"); params.append(last_service_odometer_km)
+        if last_service_engine_hours is not None:
+            fields.append("last_service_engine_hours=?"); params.append(last_service_engine_hours)
+        if notes is not None:
+            fields.append("notes=?"); params.append(notes)
+        fields.append("updated_at=?"); params.append(utc_now())
+        params.append(plan_id)
+        with self._lock, self.connect() as conn:
+            conn.execute(f"UPDATE vehicle_maintenance_plan SET {', '.join(fields)} WHERE plan_id=?", params)
+        result = self.get_maintenance_plan(plan_id)
+        self.audit(
+            "maintenance.plan_updated",
+            actor=actor,
+            payload={"plan_id": plan_id, "vehicle_id": plan["vehicle_id"]},
+            vehicle_id=plan["vehicle_id"],
+        )
+        return result
+
+    def create_service_reminder(
+        self,
+        *,
+        vehicle_id: str,
+        plan_id: str | None = None,
+        reminder_type: str,
+        description: str,
+        due_odometer_km: float | None = None,
+        due_date: str | None = None,
+        current_odometer_km_at_creation: float | None = None,
+        notes: str | None = None,
+        reminder_id: str | None = None,
+        actor: str = "fleet-test",
+    ) -> dict[str, Any]:
+        self.get_vehicle(vehicle_id)
+        if reminder_type not in REMINDER_TYPES:
+            raise ValueError("invalid reminder_type")
+        if due_odometer_km is not None and due_odometer_km < 0:
+            raise ValueError("due_odometer_km cannot be negative")
+        if current_odometer_km_at_creation is not None and current_odometer_km_at_creation < 0:
+            raise ValueError("current_odometer_km_at_creation cannot be negative")
+        if due_date:
+            parse_timestamp(due_date)
+        if plan_id:
+            self.get_maintenance_plan(plan_id)
+        reminder_id = reminder_id or new_id("reminder")
+        now = utc_now()
+        km_remaining = None
+        if due_odometer_km is not None and current_odometer_km_at_creation is not None:
+            km_remaining = max(0.0, due_odometer_km - current_odometer_km_at_creation)
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO service_reminders(
+                    reminder_id,vehicle_id,plan_id,reminder_type,description,
+                    due_odometer_km,due_date,current_odometer_km_at_creation,
+                    km_remaining,status,notes,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    reminder_id, vehicle_id, plan_id, reminder_type, description,
+                    due_odometer_km, due_date, current_odometer_km_at_creation,
+                    km_remaining, "pending", notes, now, now,
+                ),
+            )
+        result = self.get_service_reminder(reminder_id)
+        self.audit(
+            "maintenance.reminder_created",
+            actor=actor,
+            payload={"reminder_id": reminder_id, "vehicle_id": vehicle_id, "reminder_type": reminder_type},
+            vehicle_id=vehicle_id,
+        )
+        return result
+
+    def get_service_reminder(self, reminder_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM service_reminders WHERE reminder_id=?", (reminder_id,)).fetchone()
+        if not row:
+            raise KeyError("reminder not found")
+        return dict(row)
+
+    def list_service_reminders(
+        self,
+        *,
+        vehicle_id: str | None = None,
+        status: str | None = None,
+        reminder_type: str | None = None,
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM service_reminders WHERE 1=1"
+        params: list[Any] = []
+        if vehicle_id:
+            query += " AND vehicle_id=?"
+            params.append(vehicle_id)
+        if status:
+            if status not in REMINDER_STATUSES:
+                raise ValueError("invalid status")
+            query += " AND status=?"
+            params.append(status)
+        if reminder_type:
+            if reminder_type not in REMINDER_TYPES:
+                raise ValueError("invalid reminder_type")
+            query += " AND reminder_type=?"
+            params.append(reminder_type)
+        query += " ORDER BY due_odometer_km, due_date"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_service_reminder(
+        self,
+        reminder_id: str,
+        *,
+        status: str | None = None,
+        acknowledged_by: str | None = None,
+        completed_by: str | None = None,
+        notes: str | None = None,
+        actor: str = "fleet-test",
+    ) -> dict[str, Any]:
+        reminder = self.get_service_reminder(reminder_id)
+        if status and status not in REMINDER_STATUSES:
+            raise ValueError("invalid status")
+        fields = []
+        params: list[Any] = []
+        if status is not None:
+            fields.append("status=?"); params.append(status)
+        if acknowledged_by is not None:
+            fields.append("acknowledged_by=?"); params.append(acknowledged_by)
+            fields.append("acknowledged_at=?"); params.append(utc_now())
+        if completed_by is not None:
+            fields.append("completed_by=?"); params.append(completed_by)
+            fields.append("completed_at=?"); params.append(utc_now())
+        if notes is not None:
+            fields.append("notes=?"); params.append(notes)
+        fields.append("updated_at=?"); params.append(utc_now())
+        params.append(reminder_id)
+        with self._lock, self.connect() as conn:
+            conn.execute(f"UPDATE service_reminders SET {', '.join(fields)} WHERE reminder_id=?", params)
+        result = self.get_service_reminder(reminder_id)
+        self.audit(
+            "maintenance.reminder_updated",
+            actor=actor,
+            payload={"reminder_id": reminder_id, "status": result.get("status")},
+            vehicle_id=reminder["vehicle_id"],
+        )
+        return result
+
+    # ---------- maintenance plan AI report builder ----------
+    def build_maintenance_schedule_report(self, plan_id: str, currency: str = "PHP") -> dict[str, Any]:
+        """Build a human-readable maintenance schedule report for a vehicle's plan.
+
+        This is a conditional, AI-assisted projection: it recommends service
+        intervals based on the onboarding log, but a qualified mechanic must
+        review and approve before any work is ordered.
+        """
+        from .reporting import build_maintenance_schedule_report as _build
+
+        plan = self.get_maintenance_plan(plan_id)
+        return _build(plan, currency=currency)
+
     def register_nvr(
         self,
         *,

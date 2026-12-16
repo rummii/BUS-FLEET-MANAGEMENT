@@ -23,6 +23,12 @@ from typing import Any
 
 from .ai import DISCLAIMER
 from .domain import parse_timestamp
+from .store import (
+    BUS_TYPES,
+    MAINTENANCE_PLAN_TYPES,
+    REMINDER_STATUSES,
+    REMINDER_TYPES,
+)
 
 NOT_RECORDED = "Not recorded"
 
@@ -734,3 +740,304 @@ def build_ai_trip_report(
         ],
         "raw": report,
     }
+
+
+# ---------- Maintenance schedule report (condition-based TBO) ----------
+
+MAINTENANCE_PLAN_TYPE_LABELS = {
+    "oil_change": "Oil change",
+    "service": "General service",
+    "tire_rotation": "Tire rotation",
+    "brake_inspection": "Brake inspection",
+    "full_inspection": "Full inspection",
+}
+
+BUS_TYPE_LABELS = {
+    "minibus": "Minibus",
+    "standard": "Standard bus",
+    "coach": "Coach",
+    "double_decker": "Double-decker",
+    "electric": "Electric bus",
+    "hybrid": "Hybrid bus",
+}
+
+MAINTENANCE_INTERVAL_LABELS = {
+    "oil_change": "Oil change",
+    "service": "General service",
+    "tire_rotation": "Tire rotation",
+    "brake_inspection": "Brake inspection",
+    "full_inspection": "Full inspection",
+}
+
+MAINTENANCE_TYPE_INTERVAL_FIELDS = {
+    "oil_change": "oil_change_interval_km",
+    "service": "service_interval_km",
+    "tire_rotation": "tire_rotation_interval_km",
+    "brake_inspection": "brake_inspection_interval_km",
+    "full_inspection": "service_interval_km",
+}
+
+MAINTENANCE_TYPE_DUE_FIELDS = {
+    "oil_change": "next_oil_change_due_km",
+    "service": "next_service_due_km",
+    "tire_rotation": "next_tire_rotation_due_km",
+    "brake_inspection": "next_brake_inspection_due_km",
+    "full_inspection": "next_service_due_km",
+}
+
+
+def _item(
+    label: str,
+    value: Any,
+    display: str,
+    *,
+    status: str = STATUS_OK,
+    hint: str | None = None,
+) -> dict[str, Any]:
+    return {"label": label, "value": value, "display": display, "status": status, "hint": hint}
+
+
+def build_maintenance_schedule_report(
+    plan: dict[str, Any],
+    *,
+    currency: str = "PHP",
+) -> dict[str, Any]:
+    """Human-readable maintenance schedule report for a vehicle's maintenance plan.
+
+    This is a conditional projection: it recommends service intervals based on
+    the onboarding log, but a qualified mechanic must review and approve before
+    any work is ordered. Unknown stays unknown; nothing is invented.
+    """
+    bus_type = plan.get("bus_type")
+    current_odometer = plan.get("current_odometer_km")
+    current_engine_hours = plan.get("current_engine_hours")
+    last_service_at = plan.get("last_service_at")
+    last_service_odometer = plan.get("last_service_odometer_km")
+
+    findings: list[dict[str, Any]] = []
+
+    def finding(severity: str, code: str, message: str) -> None:
+        findings.append({"severity": severity, "code": code, "message": message})
+
+    finding(
+        SEVERITY_INFO,
+        "maintenance_plan_conditional",
+        "This is an assistive maintenance schedule produced from the onboarding log. "
+        "It recommends service intervals but cannot certify or approve any work. "
+        "A qualified mechanic must review and approve before any service is ordered.",
+    )
+    finding(
+        SEVERITY_INFO,
+        "maintenance_plan_not_verified",
+        "All intervals below are conditional recommendations based on the manufacturer "
+        "intervals entered at onboarding. They are not verified against actual vehicle condition.",
+    )
+
+    # Build per-item recommendations
+    section_items = []
+
+    for mtype in ["oil_change", "service", "tire_rotation", "brake_inspection", "full_inspection"]:
+        interval_field = MAINTENANCE_TYPE_INTERVAL_FIELDS[mtype]
+        due_field = MAINTENANCE_TYPE_DUE_FIELDS[mtype]
+
+        interval_km = plan.get(interval_field)
+        due_km = plan.get(due_field)
+
+        label = MAINTENANCE_PLAN_TYPE_LABELS[mtype]
+
+        if interval_km is None:
+            section_items.append(
+                _item(
+                    label,
+                    None,
+                    NOT_RECORDED,
+                    status=STATUS_UNKNOWN,
+                    hint=f"No {label.lower()} interval was entered at onboarding.",
+                )
+            )
+            finding(
+                SEVERITY_INFO,
+                f"missing_{mtype}_interval",
+                f"No {label.lower()} interval was recorded. Set one at onboarding to enable reminders.",
+            )
+        else:
+            km_remaining = None
+            if due_km is not None and current_odometer is not None:
+                km_remaining = max(0.0, due_km - current_odometer)
+            elif due_km is not None:
+                km_remaining = due_km
+
+            if km_remaining is not None:
+                if km_remaining == 0:
+                    display = "Due now"
+                    status = STATUS_CRITICAL
+                elif km_remaining <= 500:
+                    display = f"{km_remaining:,.0f} km remaining"
+                    status = STATUS_WARNING
+                elif km_remaining <= 1000:
+                    display = f"{km_remaining:,.0f} km remaining"
+                    status = STATUS_WARNING
+                else:
+                    display = f"{km_remaining:,.0f} km remaining"
+                    status = STATUS_OK
+
+                finding(
+                    SEVERITY_INFO if km_remaining > 1000 else SEVERITY_WARNING,
+                    f"{mtype}_reminder",
+                    f"{label}: {display}.",
+                )
+            else:
+                display = f"Due at {interval_km:,.0f} km interval"
+                status = STATUS_OK
+
+            section_items.append(
+                _item(
+                    label,
+                    interval_km,
+                    display,
+                    status=status,
+                    hint=f"Next due: {display}" if km_remaining is not None else None,
+                )
+            )
+
+    # Summary section
+    total_items = len(section_items)
+    critical_items = sum(1 for i in section_items if i["status"] == STATUS_CRITICAL)
+    warning_items = sum(1 for i in section_items if i["status"] == STATUS_WARNING)
+
+    summary_message = (
+        f"{total_items} service types configured. "
+        f"{critical_items} due now, {warning_items} due soon."
+        if critical_items or warning_items
+        else f"{total_items} service types configured. All within interval."
+    )
+
+    headline_parts = [
+        BUS_TYPE_LABELS.get(bus_type, str(bus_type) if bus_type else "Bus"),
+        "Maintenance Schedule",
+        f"{current_odometer:,.0f} km" if current_odometer is not None else "odometer not recorded",
+        "Assistive draft",
+    ]
+
+    return {
+        "plan_id": plan.get("plan_id"),
+        "vehicle_id": plan.get("vehicle_id"),
+        "bus_type": bus_type,
+        "bus_type_label": BUS_TYPE_LABELS.get(bus_type, str(bus_type) if bus_type else NOT_RECORDED),
+        "generated_at": plan.get("updated_at") or plan.get("created_at"),
+        "currency": currency,
+        "headline": " · ".join(headline_parts),
+        "summary": {
+            "total_service_types": total_items,
+            "due_now": critical_items,
+            "due_soon": warning_items,
+            "summary_message": summary_message,
+        },
+        "current_odometer_km": current_odometer,
+        "current_engine_hours": current_engine_hours,
+        "last_service_at": last_service_at,
+        "last_service_odometer_km": last_service_odometer,
+        "sections": [
+            {
+                "id": "maintenance_schedule",
+                "title": "Maintenance Schedule",
+                "items": section_items,
+            }
+        ],
+        "findings": findings,
+        "notes": [
+            "This is an assistive maintenance schedule only: it recommends intervals but cannot verify, approve, or certify any work.",
+            "Times and amounts are shown in the operator's declared units. Production should localise to the operator's timezone and currency.",
+            "Odometer-based intervals are estimates. Production should integrate with OBD/CAN-bus telemetry for condition-based triggers.",
+            "Unknown is not zero: a blank value means the measurement was not recorded at onboarding.",
+            "A qualified mechanic must review and approve before any service is ordered.",
+        ],
+        "disclaimer": DISCLAIMER,
+        "raw": plan,
+    }
+
+
+def build_maintenance_reminder_report(
+    reminders: list[dict[str, Any]],
+    *,
+    currency: str = "PHP",
+) -> dict[str, Any]:
+    """Human-readable reminder report for upcoming service reminders across a fleet or vehicle."""
+    pending = [r for r in reminders if r.get("status") == "pending"]
+    overdue = [r for r in reminders if r.get("status") == "overdue"]
+    acknowledged = [r for r in reminders if r.get("status") == "acknowledged"]
+    completed = [r for r in reminders if r.get("status") == "completed"]
+
+    findings: list[dict[str, Any]] = []
+
+    finding(
+        SEVERITY_INFO,
+        "reminder_report_conditional",
+        "These are conditional reminders based on the maintenance plan on file. "
+        "They are not verified service records. A qualified mechanic must confirm each item.",
+    )
+
+    if overdue:
+        finding(
+            SEVERITY_CRITICAL,
+            "overdue_reminders",
+            f"{len(overdue)} reminder(s) are overdue and should be addressed promptly.",
+        )
+    if pending:
+        finding(
+            SEVERITY_INFO,
+            "pending_reminders",
+            f"{len(pending)} reminder(s) are pending.",
+        )
+
+    items = []
+    for r in sorted(reminders, key=lambda r: (r.get("due_odometer_km") or 0, r.get("due_date") or "")):
+        km_remaining = r.get("km_remaining")
+        if km_remaining is not None:
+            if km_remaining == 0:
+                display = "Due now"
+                status = STATUS_CRITICAL
+            elif km_remaining <= 500:
+                display = f"{km_remaining:,.0f} km remaining"
+                status = STATUS_WARNING
+            elif km_remaining <= 1000:
+                display = f"{km_remaining:,.0f} km remaining"
+                status = STATUS_WARNING
+            else:
+                display = f"{km_remaining:,.0f} km remaining"
+                status = STATUS_OK
+        else:
+            display = NOT_RECORDED
+            status = STATUS_UNKNOWN
+
+        items.append(
+            {
+                "reminder_id": r.get("reminder_id"),
+                "reminder_type": r.get("reminder_type"),
+                "description": r.get("description"),
+                "due_odometer_km": r.get("due_odometer_km"),
+                "due_date": r.get("due_date"),
+                "km_remaining": km_remaining,
+                "display": display,
+                "status": status,
+                "vehicle_id": r.get("vehicle_id"),
+            }
+        )
+
+    return {
+        "total_reminders": len(reminders),
+        "pending": len(pending),
+        "overdue": len(overdue),
+        "acknowledged": len(acknowledged),
+        "completed": len(completed),
+        "currency": currency,
+        "items": items,
+        "findings": findings,
+        "notes": [
+            "Reminders are condition-based on the maintenance plan on file.",
+            "Unknown is not zero: a blank value means the measurement was not recorded.",
+            "A qualified mechanic must review and acknowledge each reminder before work is ordered.",
+        ],
+        "raw": reminders,
+    }
+
