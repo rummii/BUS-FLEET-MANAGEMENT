@@ -179,8 +179,8 @@ def test_report_uses_gps_distance_and_flags_sparse_coverage(tmp_path: Path) -> N
     assert ended.status_code == 200, ended.text
 
     efficiency = client.get(f"/v1/efficiency/trips/{trip['trip_id']}").json()
-    assert efficiency["distance_source"] == "gps"
-    assert efficiency["distance_km"] is not None
+    assert efficiency["raw"]["distance_source"] == "gps"
+    assert efficiency["raw"]["distance_km"] is not None
 
     report = client.get(f"/v1/trips/{trip['trip_id']}/report").json()
     distance = _item(report, "distance", "Distance")

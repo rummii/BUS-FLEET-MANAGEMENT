@@ -11,6 +11,18 @@ from fastapi.staticfiles import StaticFiles
 
 from .ai import LocalEvidenceBoundAI
 from .domain import detect_stopovers, utc_now
+from .reporting import (
+    build_financial_controls_report,
+    build_fleet_efficiency_report,
+    build_maintenance_reminder_report,
+    build_maintenance_schedule_report,
+    build_reconciliation_report,
+    build_trip_cost_report,
+    build_trip_efficiency_report,
+    build_trip_reconciliation_report,
+    build_trial_balance_report,
+    build_unified_trip_report,
+)
 from .schemas import *
 from .store import (
     CONDUCTOR_ROLES,
@@ -524,8 +536,8 @@ def correct_stopover(stopover_id: str, payload: CorrectionIn, request: Request) 
 
 
 @app.get("/v1/trips/{trip_id}/reconciliation")
-def trip_reconciliation(trip_id: str) -> dict[str, Any]:
-    return store.trip_reconciliation(trip_id)
+def trip_reconciliation(trip_id: str, currency: str = "PHP") -> dict[str, Any]:
+    return build_trip_reconciliation_report(store.trip_reconciliation(trip_id), currency=currency)
 
 
 @app.get("/v1/trips/{trip_id}/report")
@@ -789,7 +801,7 @@ def verify_receipt_qr(trip_id: str, payload: VerifyReceiptQrIn, request: Request
 
 @app.get("/v1/trips/{trip_id}/full-report")
 def full_trip_report(trip_id: str) -> dict[str, Any]:
-    return store.unified_trip_report(trip_id)
+    return build_unified_trip_report(store.unified_trip_report(trip_id))
 
 
 # ---------- Fixed vehicle device: geofence (admin) ----------
@@ -1083,31 +1095,31 @@ def electronic_headcount(trip_id: str) -> dict[str, Any]:
 # ---------- fleet efficiency + conditional trip cost + fuel + odometer ----------
 
 @app.get("/v1/efficiency/trips/{trip_id}")
-def trip_efficiency(trip_id: str) -> dict[str, Any]:
-    return store.trip_efficiency(trip_id)
+def trip_efficiency(trip_id: str, currency: str = "PHP") -> dict[str, Any]:
+    return build_trip_efficiency_report(store.trip_efficiency(trip_id), currency=currency)
 
 
 @app.get("/v1/efficiency/vehicles/{vehicle_id}")
-def vehicle_efficiency(vehicle_id: str) -> list[dict[str, Any]]:
+def vehicle_efficiency(vehicle_id: str, currency: str = "PHP") -> list[dict[str, Any]]:
     trips = store.list_trips(vehicle_id=vehicle_id, status="completed")
-    return [store.trip_efficiency(t["trip_id"]) for t in trips]
+    return [build_trip_efficiency_report(store.trip_efficiency(t["trip_id"]), currency=currency) for t in trips]
 
 
 @app.get("/v1/efficiency/routes/{route_name}")
-def route_efficiency(route_name: str) -> list[dict[str, Any]]:
+def route_efficiency(route_name: str, currency: str = "PHP") -> list[dict[str, Any]]:
     trips = [t for t in store.list_trips(status="completed") if (t.get("route_name") or "").casefold() == route_name.casefold()]
-    return [store.trip_efficiency(t["trip_id"]) for t in trips]
+    return [build_trip_efficiency_report(store.trip_efficiency(t["trip_id"]), currency=currency) for t in trips]
 
 
 @app.get("/v1/efficiency/reports")
-def fleet_efficiency(period_days: int = 30) -> dict[str, Any]:
-    return store.fleet_efficiency(period_days=period_days)
+def fleet_efficiency(period_days: int = 30, currency: str = "PHP") -> dict[str, Any]:
+    return build_fleet_efficiency_report(store.fleet_efficiency(period_days=period_days), currency=currency)
 
 
 @app.post("/v1/efficiency/reconciliation/run")
-def efficiency_reconciliation(request: Request) -> dict[str, Any]:
+def efficiency_reconciliation(request: Request, currency: str = "PHP") -> dict[str, Any]:
     require_role(request, FINANCE_ROLES | {"fleet_manager", "auditor"})
-    return store.reconciliation()
+    return build_reconciliation_report(store.reconciliation(), currency=currency)
 
 
 @app.post("/v1/efficiency/reports/draft")
@@ -1116,22 +1128,22 @@ def efficiency_report_draft(request: Request, period_days: int = 30) -> dict[str
 
 
 @app.get("/v1/trips/{trip_id}/cost")
-def trip_cost(trip_id: str) -> dict[str, Any]:
-    return store.trip_cost(trip_id)
+def trip_cost(trip_id: str, currency: str = "PHP") -> dict[str, Any]:
+    return build_trip_cost_report(store.trip_cost(trip_id), currency=currency)
 
 
 @app.post("/v1/trips/{trip_id}/cost")
-def trip_cost_with_overrides(trip_id: str, payload: TripCostIn, request: Request) -> dict[str, Any]:
+def trip_cost_with_overrides(trip_id: str, payload: TripCostIn, request: Request, currency: str = "PHP") -> dict[str, Any]:
     require_role(request, FINANCE_ROLES | {"fleet_manager", "conductor"})
-    return store.trip_cost(trip_id, payload.data)
+    return build_trip_cost_report(store.trip_cost(trip_id, payload.data), currency=currency)
 
 
 @app.post("/v1/trips/{trip_id}/cost/recalculate")
-def trip_cost_recalculate(trip_id: str, request: Request, payload: TripCostIn | None = None) -> dict[str, Any]:
+def trip_cost_recalculate(trip_id: str, request: Request, payload: TripCostIn | None = None, currency: str = "PHP") -> dict[str, Any]:
     require_role(request, FINANCE_ROLES | {"fleet_manager"})
     result = store.trip_cost(trip_id, (payload.data if payload else {}))
     store.audit("trip.cost_recalculated", actor=actor(request), payload={"trip_id": trip_id}, trip_id=trip_id)
-    return result
+    return build_trip_cost_report(result, currency=currency)
 
 
 @app.post("/v1/fuel")
@@ -1388,13 +1400,13 @@ def reverse_journal(journal_id: str, payload: ReverseJournalIn, request: Request
 
 
 @app.get("/v1/accounting/trial-balance")
-def trial_balance() -> dict[str, Any]:
-    return store.trial_balance()
+def trial_balance(currency: str = "PHP") -> dict[str, Any]:
+    return build_trial_balance_report(store.trial_balance(), currency=currency)
 
 
 @app.get("/v1/accounting/reconciliation")
-def accounting_reconciliation() -> dict[str, Any]:
-    return store.reconciliation()
+def accounting_reconciliation(currency: str = "PHP") -> dict[str, Any]:
+    return build_reconciliation_report(store.reconciliation(), currency=currency)
 
 
 @app.post("/v1/accounting/invoices/{invoice_id}/post")
@@ -1404,8 +1416,29 @@ def post_verified_invoice(invoice_id: str, request: Request, account: str = "mai
 
 
 @app.get("/v1/financial-controls")
-def financial_controls() -> dict[str, Any]:
-    return {"reconciliation": store.reconciliation(), "trial_balance": store.trial_balance(), "controls": {"integer_minor_units": True, "balanced_double_entry": True, "immutable_posted": True, "reversal_not_edit": True, "source_idempotency": True, "approval": True, "separation_of_duties": True, "duplicate_invoice_checks": True, "variance_checks": True, "period_checks": True, "tenant_object_permissions_production_required": True, "AI_cannot_post_or_approve": True, "human_review": True}}
+def financial_controls(currency: str = "PHP") -> dict[str, Any]:
+    reconciliation = store.reconciliation()
+    trial_balance = store.trial_balance()
+    controls = {
+        "reconciliation": build_reconciliation_report(reconciliation, currency=currency),
+        "trial_balance": build_trial_balance_report(trial_balance, currency=currency),
+        "controls": {
+            "integer_minor_units": True,
+            "balanced_double_entry": True,
+            "immutable_posted": True,
+            "reversal_not_edit": True,
+            "source_idempotency": True,
+            "approval": True,
+            "separation_of_duties": True,
+            "duplicate_invoice_checks": True,
+            "variance_checks": True,
+            "period_checks": True,
+            "tenant_object_permissions_production_required": True,
+            "AI_cannot_post_or_approve": True,
+            "human_review": True,
+        },
+    }
+    return controls
 
 
 # ---------- events + replay + audit ----------

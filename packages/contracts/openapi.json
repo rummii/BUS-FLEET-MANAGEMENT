@@ -2186,6 +2186,16 @@
               "type": "string",
               "title": "Trip Id"
             }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "PHP",
+              "title": "Currency"
+            }
           }
         ],
         "responses": {
@@ -4563,6 +4573,16 @@
               "type": "string",
               "title": "Trip Id"
             }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "PHP",
+              "title": "Currency"
+            }
           }
         ],
         "responses": {
@@ -4603,6 +4623,16 @@
             "schema": {
               "type": "string",
               "title": "Vehicle Id"
+            }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "PHP",
+              "title": "Currency"
             }
           }
         ],
@@ -4647,6 +4677,16 @@
             "schema": {
               "type": "string",
               "title": "Route Name"
+            }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "PHP",
+              "title": "Currency"
             }
           }
         ],
@@ -4693,6 +4733,16 @@
               "default": 30,
               "title": "Period Days"
             }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "PHP",
+              "title": "Currency"
+            }
           }
         ],
         "responses": {
@@ -4725,15 +4775,37 @@
       "post": {
         "summary": "Efficiency Reconciliation",
         "operationId": "efficiency_reconciliation_v1_efficiency_reconciliation_run_post",
+        "parameters": [
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "PHP",
+              "title": "Currency"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Efficiency Reconciliation V1 Efficiency Reconciliation Run Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -4796,6 +4868,16 @@
               "type": "string",
               "title": "Trip Id"
             }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "PHP",
+              "title": "Currency"
+            }
           }
         ],
         "responses": {
@@ -4834,6 +4916,16 @@
             "schema": {
               "type": "string",
               "title": "Trip Id"
+            }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "PHP",
+              "title": "Currency"
             }
           }
         ],
@@ -4885,6 +4977,16 @@
             "schema": {
               "type": "string",
               "title": "Trip Id"
+            }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "PHP",
+              "title": "Currency"
             }
           }
         ],
@@ -6632,15 +6734,37 @@
       "get": {
         "summary": "Trial Balance",
         "operationId": "trial_balance_v1_accounting_trial_balance_get",
+        "parameters": [
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "PHP",
+              "title": "Currency"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Trial Balance V1 Accounting Trial Balance Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -6652,15 +6776,37 @@
       "get": {
         "summary": "Accounting Reconciliation",
         "operationId": "accounting_reconciliation_v1_accounting_reconciliation_get",
+        "parameters": [
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "PHP",
+              "title": "Currency"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Accounting Reconciliation V1 Accounting Reconciliation Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -6723,15 +6869,37 @@
       "get": {
         "summary": "Financial Controls",
         "operationId": "financial_controls_v1_financial_controls_get",
+        "parameters": [
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "PHP",
+              "title": "Currency"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Financial Controls V1 Financial Controls Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }

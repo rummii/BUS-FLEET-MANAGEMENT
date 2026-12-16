@@ -257,8 +257,8 @@ def test_api_conductor_provincial_maintenance_ai_permissions_and_unknown(tmp_pat
 
     reconciliation = client.get(f"/v1/trips/{trip['trip_id']}/reconciliation").json()
     assert reconciliation["unknowns"]
-    assert reconciliation["totals"]["revenue_minor_total"] is None
-    assert reconciliation["no_double_counting"] is True
+    assert reconciliation["raw"]["totals"]["revenue_minor_total"] is None
+    assert reconciliation["raw"]["no_double_counting"] is True
 
     report_response = client.post(f"/v1/trips/{trip['trip_id']}/ai-report", json={}, headers=conductor_headers)
     assert report_response.status_code == 200, report_response.text

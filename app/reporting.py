@@ -1041,3 +1041,840 @@ def build_maintenance_reminder_report(
         "raw": reminders,
     }
 
+
+# ---------- Trip efficiency report (human-readable) ----------
+
+def build_trip_efficiency_report(
+    efficiency: dict[str, Any],
+    *,
+    currency: str = "PHP",
+) -> dict[str, Any]:
+    """Human-readable shaping of trip_efficiency() output.
+
+    Labels raw efficiency fields with plain-language units and findings.
+    """
+    findings: list[dict[str, Any]] = []
+
+    def finding(severity: str, code: str, message: str) -> None:
+        findings.append({"severity": severity, "code": code, "message": message})
+
+    route = efficiency.get("route") or NOT_RECORDED
+    vehicle_id = efficiency.get("vehicle_id") or NOT_RECORDED
+    conductor_id = efficiency.get("conductor_id") or NOT_RECORDED
+    distance_km = efficiency.get("distance_km")
+    distance_source = efficiency.get("distance_source") or "unknown"
+    duration_seconds = efficiency.get("duration_seconds")
+    gps_points = int(efficiency.get("gps_point_count") or 0)
+    coverage = efficiency.get("gps_coverage_ratio")
+    largest_gap = efficiency.get("gps_largest_gap_seconds")
+    odometer_km = efficiency.get("odometer_cross_check_km")
+    boarding_total = efficiency.get("boarding_total")
+    alighting_total = efficiency.get("alighting_total")
+    paying_count = efficiency.get("paying_count")
+    free_count = efficiency.get("free_count")
+    revenue_minor = efficiency.get("revenue_minor")
+    capacity = efficiency.get("capacity")
+    occupancy_start = efficiency.get("occupancy_start")
+    occupancy_end = efficiency.get("occupancy_end")
+
+    if duration_seconds is not None and duration_seconds < 60:
+        finding(
+            SEVERITY_WARNING,
+            "implausible_duration",
+            f"This record lasts {format_duration(duration_seconds)}. That is far too short "
+            "to be a real provincial trip, so treat it as a test or seed record.",
+        )
+    if distance_km is None and gps_points == 0:
+        finding(
+            SEVERITY_WARNING,
+            "no_gps_trace",
+            "No GPS fixes were recorded for this trip, so distance, speed and cost per km "
+            "cannot be calculated.",
+        )
+    elif distance_km is None:
+        finding(
+            SEVERITY_WARNING,
+            "single_gps_fix",
+            "Only one GPS fix was recorded. One fix proves a position, not movement, so "
+            "distance stays unknown.",
+        )
+    elif coverage is not None and coverage < 0.5:
+        finding(
+            SEVERITY_WARNING,
+            "sparse_gps_trace",
+            f"The GPS trace covers {format_percent(coverage)} of the trip window, so the "
+            "measured distance is a lower bound rather than the full route.",
+        )
+    if odometer_km is not None:
+        finding(
+            SEVERITY_INFO,
+            "odometer_cross_check",
+            f"An odometer difference of {format_km(odometer_km)} was supplied manually. It is "
+            "shown as a cross-check only; GPS remains the distance source of record.",
+        )
+    if largest_gap is not None and largest_gap > 600:
+        finding(
+            SEVERITY_WARNING,
+            "gps_gap",
+            f"The largest gap between GPS fixes is {format_duration(largest_gap)}. Distance "
+            "travelled inside that gap is missed.",
+        )
+    if boarding_total is None or alighting_total is None:
+        finding(
+            SEVERITY_WARNING,
+            "missing_headcount",
+            "Boarding and alighting counts were not recorded, so occupancy and seat capacity "
+            "cannot be verified for this trip.",
+        )
+    if revenue_minor is None:
+        finding(
+            SEVERITY_WARNING,
+            "missing_revenue",
+            "No cash revenue was recorded, so a remittance cannot be reconciled against this trip.",
+        )
+    if efficiency.get("mismatch_flags"):
+        finding(
+            SEVERITY_CRITICAL,
+            "reconciliation_mismatch",
+            "Reconciliation mismatches were detected: " + humanise_list(efficiency["mismatch_flags"]) + ".",
+        )
+    if efficiency.get("unknowns"):
+        finding(
+            SEVERITY_INFO,
+            "unknown_fields",
+            f"{len(set(efficiency['unknowns']))} fields are unknown for this trip "
+            f"({humanise_list(efficiency['unknowns'])}). Unknown is not zero.",
+        )
+    if not findings:
+        finding(SEVERITY_INFO, "clean", "No data problems were detected for this trip.")
+
+    headline_parts = [
+        route,
+        "Trip Efficiency",
+        format_duration(duration_seconds),
+        format_km(distance_km) + " by GPS" if distance_km is not None else "distance not recorded",
+    ]
+
+    sections = [
+        {
+            "id": "trip",
+            "title": "Trip",
+            "items": [
+                _item("Route", route, route),
+                _item("Bus", vehicle_id, vehicle_id),
+                _item("Conductor", conductor_id, conductor_id),
+                _item("Route", route, route or NOT_RECORDED),
+                _item("Started", efficiency.get("trip_started_at"), format_datetime(efficiency.get("trip_started_at"))),
+                _item("Duration", duration_seconds, format_duration(duration_seconds),
+                      status=STATUS_OK if duration_seconds is not None else STATUS_UNKNOWN),
+                _item("Conditional", None, "Yes" if efficiency.get("conditional") else "No"),
+            ],
+        },
+        {
+            "id": "distance",
+            "title": "Distance and GPS",
+            "items": [
+                _item(
+                    "Distance source",
+                    distance_source,
+                    "GPS trace" if distance_source == "gps" else NOT_RECORDED,
+                    status=STATUS_OK if distance_source == "gps" else STATUS_UNKNOWN,
+                    hint=None if distance_source == "gps"
+                    else "GPS is the only trusted distance source; nothing usable was recorded.",
+                ),
+                _item("Distance", distance_km, format_km(distance_km),
+                      status=STATUS_OK if distance_km is not None else STATUS_UNKNOWN),
+                _item("GPS fixes", gps_points, format_count(gps_points),
+                      status=STATUS_OK if gps_points >= 2 else STATUS_UNKNOWN),
+                _item("GPS coverage", coverage, format_percent(coverage),
+                      status=STATUS_OK if (coverage or 0) >= 0.5 else STATUS_UNKNOWN,
+                      hint="Share of the trip window covered by the GPS trace."),
+                _item("Largest GPS gap", largest_gap, format_duration(largest_gap),
+                      status=STATUS_OK if largest_gap is not None else STATUS_UNKNOWN),
+                _item("Odometer cross-check", odometer_km, format_km(odometer_km),
+                      status=STATUS_WARNING if odometer_km is not None else STATUS_UNKNOWN,
+                      hint="Manually supplied, not used as the distance source."),
+            ],
+        },
+        {
+            "id": "passengers",
+            "title": "Passengers and cash",
+            "items": [
+                _item("Seat capacity", capacity, format_count(capacity),
+                      status=STATUS_OK if capacity is not None else STATUS_UNKNOWN),
+                _item("Occupancy at start", occupancy_start, format_count(occupancy_start)),
+                _item("Occupancy at end", occupancy_end, format_count(occupancy_end),
+                      status=STATUS_OK if occupancy_end is not None else STATUS_UNKNOWN),
+                _item("Boarded", boarding_total, format_count(boarding_total),
+                      status=STATUS_OK if boarding_total is not None else STATUS_UNKNOWN),
+                _item("Alighted", alighting_total, format_count(alighting_total),
+                      status=STATUS_OK if alighting_total is not None else STATUS_UNKNOWN),
+                _item("Paying passengers", paying_count, format_count(paying_count),
+                      status=STATUS_OK if paying_count is not None else STATUS_UNKNOWN),
+                _item("Free passengers", free_count, format_count(free_count),
+                      status=STATUS_OK if free_count is not None else STATUS_UNKNOWN),
+                _item("Cash revenue", revenue_minor, format_money(revenue_minor, currency),
+                      status=STATUS_OK if revenue_minor is not None else STATUS_UNKNOWN),
+            ],
+        },
+    ]
+
+    return {
+        "trip_id": efficiency.get("trip_id"),
+        "headline": " · ".join(headline_parts),
+        "sections": sections,
+        "findings": findings,
+        "unknowns": sorted(set(efficiency.get("unknowns", []))),
+        "mismatch_flags": efficiency.get("mismatch_flags", []),
+        "currency": currency,
+        "notes": [
+            "Straight-line GPS distance, not road map matching. Treat it as a lower bound when coverage is sparse.",
+            "Unknown is not zero: a blank value means the measurement was not recorded.",
+        ],
+        "raw": efficiency,
+    }
+
+
+# ---------- Trip reconciliation report (human-readable) ----------
+
+def build_trip_reconciliation_report(
+    reconciliation: dict[str, Any],
+    *,
+    currency: str = "PHP",
+) -> dict[str, Any]:
+    """Human-readable shaping of trip_reconciliation() output."""
+    findings: list[dict[str, Any]] = []
+
+    def finding(severity: str, code: str, message: str) -> None:
+        findings.append({"severity": severity, "code": code, "message": message})
+
+    totals = reconciliation.get("totals") or {}
+    conductor_revenue = reconciliation.get("conductor_reported_revenue_minor")
+    remitted = reconciliation.get("remitted_cash_minor")
+    revenue_variance = reconciliation.get("revenue_variance_minor")
+    revenue_status = reconciliation.get("revenue_status")
+    human_review_required = reconciliation.get("human_review_required", False)
+    issues = reconciliation.get("issues", [])
+    unknowns = reconciliation.get("unknowns", [])
+    mismatch_flags = reconciliation.get("mismatch_flags", [])
+
+    route = reconciliation.get("route") or NOT_RECORDED
+    bus = reconciliation.get("vehicle_id") or NOT_RECORDED
+    conductor = reconciliation.get("conductor_id") or NOT_RECORDED
+    capacity = reconciliation.get("capacity")
+
+    if revenue_variance is not None and revenue_variance != 0:
+        finding(
+            SEVERITY_WARNING,
+            "revenue_variance",
+            f"Cash variance of {format_money(revenue_variance, currency)}: conductor-reported "
+            f"revenue ({format_money(conductor_revenue, currency)}) minus remitted cash "
+            f"({format_money(remitted, currency)}).",
+        )
+    if conductor_revenue is None:
+        finding(
+            SEVERITY_WARNING,
+            "missing_revenue",
+            "No conductor-reported revenue was recorded, so remittance cannot be reconciled.",
+        )
+    if totals.get("boarding_total") is None or totals.get("alighting_total") is None:
+        finding(
+            SEVERITY_WARNING,
+            "missing_headcount",
+            "Boarding and alighting counts were not recorded.",
+        )
+    if human_review_required or issues or mismatch_flags:
+        finding(
+            SEVERITY_WARNING,
+            "human_review_required",
+            "Human review is required for this trip.",
+        )
+    if not findings:
+        finding(SEVERITY_INFO, "clean", "No data problems were detected.")
+
+    sections = [
+        {
+            "id": "trip",
+            "title": "Trip",
+            "items": [
+                _item("Route", route, route),
+                _item("Bus", bus, bus),
+                _item("Conductor", conductor, conductor),
+                _item("Capacity", capacity, format_count(capacity)),
+            ],
+        },
+        {
+            "id": "passengers",
+            "title": "Passengers",
+            "items": [
+                _item("Boarded", totals.get("boarding_total"), format_count(totals.get("boarding_total"))),
+                _item("Alighted", totals.get("alighting_total"), format_count(totals.get("alighting_total"))),
+                _item("Paying passengers", totals.get("paying_total"), format_count(totals.get("paying_total"))),
+                _item("Free passengers", totals.get("free_total"), format_count(totals.get("free_total"))),
+            ],
+        },
+        {
+            "id": "cash",
+            "title": "Cash and Revenue",
+            "items": [
+                _item("Conductor-reported revenue", conductor_revenue,
+                      format_money(conductor_revenue, currency),
+                      status=STATUS_OK if conductor_revenue is not None else STATUS_UNKNOWN),
+                _item("Cash remitted", remitted,
+                      format_money(remitted, currency),
+                      status=STATUS_OK if remitted is not None else STATUS_UNKNOWN),
+                _item("Revenue variance", revenue_variance,
+                      format_money(revenue_variance, currency),
+                      hint="Conductor-reported revenue minus remitted cash."),
+                _item("Revenue status", revenue_status,
+                      str(revenue_status).replace("_", " ").title() if revenue_status else NOT_RECORDED),
+            ],
+        },
+    ]
+
+    return {
+        "trip_id": reconciliation.get("trip_id"),
+        "headline": f"{route} · Reconciliation",
+        "sections": sections,
+        "findings": findings,
+        "unknowns": sorted(set(unknowns)),
+        "mismatch_flags": mismatch_flags,
+        "currency": currency,
+        "notes": [
+            "Revenue is conductor-reported and not independently verified unless stated.",
+            "Unknown is not zero: a blank value means the measurement was not recorded.",
+        ],
+        "raw": reconciliation,
+    }
+
+
+# ---------- Fleet efficiency report (human-readable) ----------
+
+def build_fleet_efficiency_report(
+    fleet_data: dict[str, Any],
+    *,
+    currency: str = "PHP",
+) -> dict[str, Any]:
+    """Human-readable shaping of fleet_efficiency() output."""
+    findings: list[dict[str, Any]] = []
+
+    def finding(severity: str, code: str, message: str) -> None:
+        findings.append({"severity": severity, "code": code, "message": message})
+
+    period_days = fleet_data.get("period_days", 30)
+    trip_count = fleet_data.get("trip_count", 0)
+    totals = fleet_data.get("totals") or {}
+    verified_fuel = fleet_data.get("verified_fuel_expense_minor")
+    verified_maintenance = fleet_data.get("verified_maintenance_expense_minor")
+    verified_invoices = fleet_data.get("verified_invoice_total_minor")
+    unknowns = fleet_data.get("unknowns", [])
+    mismatch_flags = fleet_data.get("mismatch_flags", [])
+
+    if mismatch_flags:
+        finding(
+            SEVERITY_WARNING,
+            "mismatch_flags",
+            f"{len(mismatch_flags)} reconciliation mismatch flag(s) detected across trips.",
+        )
+    if unknowns:
+        finding(
+            SEVERITY_INFO,
+            "unknown_fields",
+            f"{len(unknowns)} field(s) unknown across the fleet: " + humanise_list(unknowns) + ".",
+        )
+    if not findings:
+        finding(SEVERITY_INFO, "clean", "No data problems were detected across the fleet.")
+
+    sections = [
+        {
+            "id": "summary",
+            "title": "Fleet Summary",
+            "items": [
+                _item("Period", f"{period_days} days", f"{period_days} days"),
+                _item("Completed trips", trip_count, str(trip_count)),
+                _item("Total distance", totals.get("distance_km"), format_km(totals.get("distance_km"))),
+                _item("Total idle minutes", totals.get("idle_minutes"), format_count(totals.get("idle_minutes"))),
+                _item("Total stopovers", totals.get("stopover_count"), format_count(totals.get("stopover_count"))),
+                _item("Total boarded", totals.get("boarding_total"), format_count(totals.get("boarding_total"))),
+                _item("Total alighted", totals.get("alighting_total"), format_count(totals.get("alighting_total"))),
+                _item("Total revenue", totals.get("revenue_minor"), format_money(totals.get("revenue_minor"), currency)),
+            ],
+        },
+        {
+            "id": "verified_expenses",
+            "title": "Verified Expenses",
+            "items": [
+                _item("Verified fuel expense", verified_fuel, format_money(verified_fuel, currency)),
+                _item("Verified maintenance expense", verified_maintenance, format_money(verified_maintenance, currency)),
+                _item("Verified invoice total", verified_invoices, format_money(verified_invoices, currency)),
+            ],
+        },
+    ]
+
+    return {
+        "period_days": period_days,
+        "headline": f"Fleet Efficiency — {period_days} Days",
+        "sections": sections,
+        "findings": findings,
+        "unknowns": sorted(set(unknowns)),
+        "mismatch_flags": mismatch_flags,
+        "currency": currency,
+        "notes": [
+            "Distance is straight-line GPS, not road map matching.",
+            "Unknown is not zero: a blank value means the measurement was not recorded.",
+        ],
+        "raw": fleet_data,
+    }
+
+
+# ---------- Reconciliation report (human-readable) ----------
+
+def build_reconciliation_report(
+    reconciliation: dict[str, Any],
+    *,
+    currency: str = "PHP",
+) -> dict[str, Any]:
+    """Human-readable shaping of store.reconciliation() output."""
+    findings: list[dict[str, Any]] = []
+
+    def finding(severity: str, code: str, message: str) -> None:
+        findings.append({"severity": severity, "code": code, "message": message})
+
+    trial = reconciliation.get("trial_balance") or {}
+    invoice_issues = reconciliation.get("invoice_issues", [])
+    trip_reports = reconciliation.get("trip_reconciliation", [])
+    verified_fuel_count = reconciliation.get("verified_fuel_record_count")
+    exception_count = reconciliation.get("trip_reconciliation_exception_count", 0)
+    human_review_required = reconciliation.get("human_review_required", False)
+
+    if not trial.get("balanced", False):
+        finding(
+            SEVERITY_CRITICAL,
+            "unbalanced_ledger",
+            "Trial balance is not balanced: total debits do not equal total credits.",
+        )
+    if invoice_issues:
+        finding(
+            SEVERITY_WARNING,
+            "unverified_invoices",
+            f"{len(invoice_issues)} invoice(s) are verified but not yet posted to the ledger.",
+        )
+    if exception_count > 0:
+        finding(
+            SEVERITY_WARNING,
+            "trip_exceptions",
+            f"{exception_count} trip(s) require human review.",
+        )
+    if human_review_required:
+        finding(
+            SEVERITY_WARNING,
+            "human_review_required",
+            "Human review is required for reconciliation.",
+        )
+    if not findings:
+        finding(SEVERITY_INFO, "clean", "No reconciliation problems were detected.")
+
+    sections = [
+        {
+            "id": "trial_balance",
+            "title": "Trial Balance",
+            "items": [
+                _item("Balanced", trial.get("balanced"), "Yes" if trial.get("balanced") else "No",
+                      status=STATUS_OK if trial.get("balanced") else STATUS_CRITICAL),
+                _item("Total debits", trial.get("total_debit_minor"), format_money(trial.get("total_debit_minor"), currency)),
+                _item("Total credits", trial.get("total_credit_minor"), format_money(trial.get("total_credit_minor"), currency)),
+            ],
+        },
+        {
+            "id": "invoice_issues",
+            "title": "Invoice Issues",
+            "items": [
+                _item("Unposted verified invoices", len(invoice_issues), format_count(len(invoice_issues))),
+            ],
+        },
+        {
+            "id": "trips",
+            "title": "Trip Exceptions",
+            "items": [
+                _item("Trips requiring review", exception_count, format_count(exception_count)),
+            ],
+        },
+    ]
+
+    return {
+        "headline": "Reconciliation Summary",
+        "sections": sections,
+        "findings": findings,
+        "unknowns": reconciliation.get("unknowns", []),
+        "currency": currency,
+        "notes": [
+            "Unknown is not zero: a blank value means the measurement was not recorded.",
+        ],
+        "raw": reconciliation,
+    }
+
+
+# ---------- Trip cost report (human-readable) ----------
+
+def build_trip_cost_report(
+    cost: dict[str, Any],
+    *,
+    currency: str = "PHP",
+) -> dict[str, Any]:
+    """Human-readable shaping of trip_cost() output."""
+    findings: list[dict[str, Any]] = []
+
+    def finding(severity: str, code: str, message: str) -> None:
+        findings.append({"severity": severity, "code": code, "message": message})
+
+    revenue = cost.get("revenue_minor")
+    estimated_cost = cost.get("estimated_cost_minor")
+    actual_verified_cost = cost.get("actual_verified_cost_minor")
+    estimated_profit = cost.get("estimated_profit_minor")
+    actual_profit = cost.get("actual_profit_minor")
+    margin = cost.get("margin_percentage")
+    cost_per_km = cost.get("cost_per_km_minor")
+    cost_per_hour = cost.get("cost_per_hour_minor")
+    distance_km = cost.get("distance_km")
+    duration_hours = cost.get("duration_hours")
+
+    if revenue is None:
+        finding(
+            SEVERITY_WARNING,
+            "missing_revenue",
+            "No revenue was recorded, so profit and margin cannot be calculated.",
+        )
+    if estimated_cost is None:
+        finding(
+            SEVERITY_WARNING,
+            "missing_cost",
+            "No estimated cost was recorded, so profit and margin cannot be calculated.",
+        )
+    if actual_verified_cost is None:
+        finding(
+            SEVERITY_INFO,
+            "no_actual_cost",
+            "No actual verified cost was recorded. Actual profit and margin cannot be calculated.",
+        )
+
+    sections = [
+        {
+            "id": "cost",
+            "title": "Trip Cost",
+            "items": [
+                _item("Revenue", revenue, format_money(revenue, currency),
+                      status=STATUS_OK if revenue is not None else STATUS_UNKNOWN),
+                _item("Estimated cost", estimated_cost, format_money(estimated_cost, currency),
+                      status=STATUS_OK if estimated_cost is not None else STATUS_UNKNOWN),
+                _item("Actual verified cost", actual_verified_cost, format_money(actual_verified_cost, currency),
+                      status=STATUS_OK if actual_verified_cost is not None else STATUS_UNKNOWN),
+                _item("Estimated profit", estimated_profit, format_money(estimated_profit, currency),
+                      status=STATUS_OK if estimated_profit is not None else STATUS_UNKNOWN),
+                _item("Actual profit", actual_profit, format_money(actual_profit, currency),
+                      status=STATUS_OK if actual_profit is not None else STATUS_UNKNOWN),
+                _item("Margin", margin, format_percent(margin),
+                      status=STATUS_OK if margin is not None else STATUS_UNKNOWN),
+                _item("Cost per km", cost_per_km, format_money(cost_per_km, currency)),
+                _item("Cost per hour", cost_per_hour, format_money(cost_per_hour, currency)),
+            ],
+        },
+    ]
+
+    return {
+        "trip_id": cost.get("trip_id"),
+        "headline": f"Trip Cost — {cost.get('trip_id', 'Unknown')}",
+        "sections": sections,
+        "findings": findings,
+        "unknowns": sorted(set(cost.get("unknowns", []))),
+        "currency": currency,
+        "notes": [
+            "Estimated and actual costs are kept separate; actual verified cost requires backend verification.",
+            "Unknown is not zero: a blank value means the measurement was not recorded.",
+        ],
+        "raw": cost,
+    }
+
+
+# ---------- Trial balance report (human-readable) ----------
+
+def build_trial_balance_report(
+    trial: dict[str, Any],
+    *,
+    currency: str = "PHP",
+) -> dict[str, Any]:
+    """Human-readable shaping of store.trial_balance() output."""
+    findings: list[dict[str, Any]] = []
+
+    def finding(severity: str, code: str, message: str) -> None:
+        findings.append({"severity": severity, "code": code, "message": message})
+
+    balanced = trial.get("balanced", False)
+    total_debit = trial.get("total_debit_minor")
+    total_credit = trial.get("total_credit_minor")
+    accounts = trial.get("accounts", [])
+
+    if not balanced:
+        finding(
+            SEVERITY_CRITICAL,
+            "unbalanced_ledger",
+            "Trial balance is not balanced: total debits do not equal total credits.",
+        )
+    if not findings:
+        finding(SEVERITY_INFO, "clean", "Trial balance is balanced.")
+
+    sections = [
+        {
+            "id": "trial_balance",
+            "title": "Trial Balance",
+            "items": [
+                _item("Balanced", balanced, "Yes" if balanced else "No",
+                      status=STATUS_OK if balanced else STATUS_CRITICAL),
+                _item("Total debits", total_debit, format_money(total_debit, currency)),
+                _item("Total credits", total_credit, format_money(total_credit, currency)),
+            ],
+        },
+        {
+            "id": "accounts",
+            "title": "Account Lines",
+            "items": [
+                _item(
+                    account.get("account", "Unknown"),
+                    account.get("balance_minor"),
+                    format_money(account.get("balance_minor"), currency),
+                )
+                for account in accounts[:20]  # Limit to first 20 for readability
+            ],
+        },
+    ]
+
+    return {
+        "headline": "Trial Balance",
+        "sections": sections,
+        "findings": findings,
+        "currency": currency,
+        "notes": [
+            "Unknown is not zero: a blank value means the measurement was not recorded.",
+        ],
+        "raw": trial,
+    }
+
+
+# ---------- Financial controls report (human-readable) ----------
+
+def build_financial_controls_report(
+    controls: dict[str, Any],
+    *,
+    currency: str = "PHP",
+) -> dict[str, Any]:
+    """Human-readable shaping of financial_controls endpoint output."""
+    findings: list[dict[str, Any]] = []
+
+    def finding(severity: str, code: str, message: str) -> None:
+        findings.append({"severity": severity, "code": code, "message": message})
+
+    reconciliation = controls.get("reconciliation", {})
+    trial_balance = controls.get("trial_balance", {})
+    controls_dict = controls.get("controls", {})
+
+    human_review_required = reconciliation.get("human_review_required", False)
+    trial_balanced = trial_balance.get("balanced", False)
+
+    if human_review_required:
+        finding(
+            SEVERITY_WARNING,
+            "human_review_required",
+            "Human review is required for financial controls.",
+        )
+    if not trial_balanced:
+        finding(
+            SEVERITY_CRITICAL,
+            "unbalanced_ledger",
+            "Trial balance is not balanced.",
+        )
+    if not findings:
+        finding(SEVERITY_INFO, "clean", "No financial control problems were detected.")
+
+    sections = [
+        {
+            "id": "trial_balance",
+            "title": "Trial Balance",
+            "items": [
+                _item("Balanced", trial_balanced, "Yes" if trial_balanced else "No",
+                      status=STATUS_OK if trial_balanced else STATUS_CRITICAL),
+                _item("Total debits", trial_balance.get("total_debit_minor"), format_money(trial_balance.get("total_debit_minor"), currency)),
+                _item("Total credits", trial_balance.get("total_credit_minor"), format_money(trial_balance.get("total_credit_minor"), currency)),
+            ],
+        },
+        {
+            "id": "controls",
+            "title": "Financial Controls",
+            "items": [
+                _item("Integer minor units", controls_dict.get("integer_minor_units"), "Yes" if controls_dict.get("integer_minor_units") else "No"),
+                _item("Balanced double entry", controls_dict.get("balanced_double_entry"), "Yes" if controls_dict.get("balanced_double_entry") else "No"),
+                _item("Immutable posted", controls_dict.get("immutable_posted"), "Yes" if controls_dict.get("immutable_posted") else "No"),
+                _item("Reversal not edit", controls_dict.get("reversal_not_edit"), "Yes" if controls_dict.get("reversal_not_edit") else "No"),
+                _item("Source idempotency", controls_dict.get("source_idempotency"), "Yes" if controls_dict.get("source_idempotency") else "No"),
+                _item("Approval required", controls_dict.get("approval"), "Yes" if controls_dict.get("approval") else "No"),
+                _item("Separation of duties", controls_dict.get("separation_of_duties"), "Yes" if controls_dict.get("separation_of_duties") else "No"),
+                _item("Duplicate invoice checks", controls_dict.get("duplicate_invoice_checks"), "Yes" if controls_dict.get("duplicate_invoice_checks") else "No"),
+                _item("Variance checks", controls_dict.get("variance_checks"), "Yes" if controls_dict.get("variance_checks") else "No"),
+                _item("Period checks", controls_dict.get("period_checks"), "Yes" if controls_dict.get("period_checks") else "No"),
+                _item("AI cannot post or approve", controls_dict.get("AI_cannot_post_or_approve"), "Yes" if controls_dict.get("AI_cannot_post_or_approve") else "No"),
+                _item("Human review", controls_dict.get("human_review"), "Yes" if controls_dict.get("human_review") else "No"),
+            ],
+        },
+        {
+            "id": "reconciliation",
+            "title": "Reconciliation",
+            "items": [
+                _item("Trip exceptions", reconciliation.get("trip_reconciliation_exception_count"), format_count(reconciliation.get("trip_reconciliation_exception_count"))),
+                _item("Unverified fuel records", reconciliation.get("verified_fuel_record_count"), format_count(reconciliation.get("verified_fuel_record_count"))),
+                _item("Human review required", human_review_required, "Yes" if human_review_required else "No"),
+            ],
+        },
+    ]
+
+    return {
+        "headline": "Financial Controls",
+        "sections": sections,
+        "findings": findings,
+        "unknowns": reconciliation.get("unknowns", []),
+        "currency": currency,
+        "notes": [
+            "Unknown is not zero: a blank value means the measurement was not recorded.",
+        ],
+        "raw": controls,
+    }
+
+
+# ---------- Unified trip report (human-readable) ----------
+
+def build_unified_trip_report(
+    unified: dict[str, Any],
+    *,
+    currency: str = "PHP",
+) -> dict[str, Any]:
+    """Human-readable shaping of unified_trip_report() output.
+
+    Combines trip, reconciliation, efficiency, cost, and checkpoints into
+    a single human-readable report.
+    """
+    findings: list[dict[str, Any]] = []
+
+    def finding(severity: str, code: str, message: str) -> None:
+        findings.append({"severity": severity, "code": code, "message": message})
+
+    trip = unified.get("trip", {})
+    reconciliation = unified.get("reconciliation", {})
+    efficiency = unified.get("efficiency", {})
+    cost = unified.get("trip_cost", {})
+
+    route = trip.get("route_name") or NOT_RECORDED
+    vehicle_id = unified.get("vehicle_id") or NOT_RECORDED
+    conductor_id = unified.get("conductor_id") or NOT_RECORDED
+    trip_id = unified.get("trip_id") or NOT_RECORDED
+    trip_status = trip.get("status") or "active"
+
+    # Aggregate findings from sub-reports
+    if trip_status == "active":
+        finding(
+            SEVERITY_INFO,
+            "trip_open",
+            "The trip has not been ended, so duration, distance and cash are still provisional.",
+        )
+
+    sections = [
+        {
+            "id": "trip",
+            "title": "Trip",
+            "items": [
+                _item("Route", route, route),
+                _item("Bus", vehicle_id, vehicle_id),
+                _item("Conductor", conductor_id, conductor_id),
+                _item("Status", trip_status, str(trip_status).replace("_", " ").title()),
+                _item("Started", trip.get("started_at"), format_datetime(trip.get("started_at"))),
+                _item("Ended", trip.get("ended_at"), format_datetime(trip.get("ended_at")),
+                      status=STATUS_OK if trip.get("ended_at") else STATUS_UNKNOWN),
+                _item("Duration", efficiency.get("duration_seconds"), format_duration(efficiency.get("duration_seconds")),
+                      status=STATUS_OK if efficiency.get("duration_seconds") is not None else STATUS_UNKNOWN),
+            ],
+        },
+        {
+            "id": "distance",
+            "title": "Distance and GPS",
+            "items": [
+                _item(
+                    "Distance source",
+                    efficiency.get("distance_source") or "unknown",
+                    "GPS trace" if efficiency.get("distance_source") == "gps" else NOT_RECORDED,
+                    status=STATUS_OK if efficiency.get("distance_source") == "gps" else STATUS_UNKNOWN,
+                ),
+                _item("Distance", efficiency.get("distance_km"), format_km(efficiency.get("distance_km")),
+                      status=STATUS_OK if efficiency.get("distance_km") is not None else STATUS_UNKNOWN),
+                _item("GPS fixes", int(efficiency.get("gps_point_count") or 0), format_count(int(efficiency.get("gps_point_count") or 0)),
+                      status=STATUS_OK if int(efficiency.get("gps_point_count") or 0) >= 2 else STATUS_UNKNOWN),
+                _item("Odometer cross-check", efficiency.get("odometer_cross_check_km"), format_km(efficiency.get("odometer_cross_check_km")),
+                      status=STATUS_WARNING if efficiency.get("odometer_cross_check_km") is not None else STATUS_UNKNOWN,
+                      hint="Manually supplied, not used as the distance source."),
+            ],
+        },
+        {
+            "id": "passengers",
+            "title": "Passengers and cash",
+            "items": [
+                _item("Boarded", totals.get("boarding_total"), format_count(totals.get("boarding_total")),
+                      status=STATUS_OK if totals.get("boarding_total") is not None else STATUS_UNKNOWN),
+                _item("Alighted", totals.get("alighting_total"), format_count(totals.get("alighting_total")),
+                      status=STATUS_OK if totals.get("alighting_total") is not None else STATUS_UNKNOWN),
+                _item("Paying passengers", totals.get("paying_total"), format_count(totals.get("paying_total")),
+                      status=STATUS_OK if totals.get("paying_total") is not None else STATUS_UNKNOWN),
+                _item("Free passengers", totals.get("free_total"), format_count(totals.get("free_total")),
+                      status=STATUS_OK if totals.get("free_total") is not None else STATUS_UNKNOWN),
+                _item("Cash revenue", efficiency.get("revenue_minor"), format_money(efficiency.get("revenue_minor"), currency),
+                      status=STATUS_OK if efficiency.get("revenue_minor") is not None else STATUS_UNKNOWN),
+            ],
+        },
+        {
+            "id": "cost",
+            "title": "Trip Cost",
+            "items": [
+                _item("Estimated cost", cost.get("estimated_cost_minor"), format_money(cost.get("estimated_cost_minor"), currency),
+                      status=STATUS_OK if cost.get("estimated_cost_minor") is not None else STATUS_UNKNOWN),
+                _item("Actual verified cost", cost.get("actual_verified_cost_minor"), format_money(cost.get("actual_verified_cost_minor"), currency),
+                      status=STATUS_OK if cost.get("actual_verified_cost_minor") is not None else STATUS_UNKNOWN),
+                _item("Revenue", cost.get("revenue_minor"), format_money(cost.get("revenue_minor"), currency),
+                      status=STATUS_OK if cost.get("revenue_minor") is not None else STATUS_UNKNOWN),
+                _item("Estimated profit", cost.get("estimated_profit_minor"), format_money(cost.get("estimated_profit_minor"), currency),
+                      status=STATUS_OK if cost.get("estimated_profit_minor") is not None else STATUS_UNKNOWN),
+                _item("Actual profit", cost.get("actual_profit_minor"), format_money(cost.get("actual_profit_minor"), currency),
+                      status=STATUS_OK if cost.get("actual_profit_minor") is not None else STATUS_UNKNOWN),
+            ],
+        },
+    ]
+
+    totals = reconciliation.get("totals") or {}
+
+    return {
+        "trip_id": trip_id,
+        "headline": f"{route} · Unified Trip Report",
+        "sections": sections,
+        "findings": findings,
+        "unknowns": sorted(set(
+            reconciliation.get("unknowns", [])
+            + efficiency.get("unknowns", [])
+            + cost.get("unknowns", [])
+        )),
+        "mismatch_flags": sorted(set(
+            reconciliation.get("mismatch_flags", [])
+            + efficiency.get("mismatch_flags", [])
+            + cost.get("mismatch_flags", [])
+        )),
+        "currency": currency,
+        "notes": [
+            "This is a unified view combining trip, efficiency, cost, and reconciliation data.",
+            "Distance is straight-line GPS, not road map matching.",
+            "Unknown is not zero: a blank value means the measurement was not recorded.",
+        ],
+        "raw": unified,
+    }
+
