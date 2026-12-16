@@ -867,6 +867,22 @@ CREATE TABLE IF NOT EXISTS crew_availability (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_crew_availability_staff ON crew_availability(staff_id, start_at, end_at);
+
+CREATE TABLE IF NOT EXISTS report_snapshots (
+    snapshot_id TEXT PRIMARY KEY,
+    report_id TEXT NOT NULL REFERENCES reports(report_id),
+    report_version INTEGER NOT NULL,
+    payload_hash TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    signing_key_id TEXT,
+    signed_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_report_snapshots_report ON report_snapshots(report_id, report_version);
+CREATE TRIGGER IF NOT EXISTS report_snapshots_no_update BEFORE UPDATE ON report_snapshots
+BEGIN SELECT RAISE(ABORT,'report snapshots are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS report_snapshots_no_delete BEFORE DELETE ON report_snapshots
+BEGIN SELECT RAISE(ABORT,'report snapshots are immutable'); END;
 """
 
 SEED_ACCOUNTS = [
@@ -5380,6 +5396,113 @@ class Store:
             )
         self.audit("ai.report_reviewed", actor=reviewer, payload={"report_id": new_report_id, "previous_report_id": report_id, "action": action, "note": note, "corrections_added": len(corrections or [])})
         return self.get_report(new_report_id)
+
+    # ---------- signed immutable report snapshots ----------
+    def sign_report_snapshot(
+        self,
+        *,
+        report_id: str,
+        version: int | None = None,
+        signing_key_id: str | None = None,
+        actor: str = "system",
+    ) -> dict[str, Any]:
+        """Create a signed immutable snapshot of a report version.
+
+        The payload is canonicalised (sorted keys), hashed with SHA-256, and
+        signed with HMAC-SHA256. Snapshots are immutable: update/delete triggers
+        on report_snapshots reject any modification.
+        """
+        import hashlib
+        import hmac
+
+        current = self.get_report(report_id)
+        if version is None:
+            version = int(current["version"])
+        # Re-fetch the specific version.
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM reports WHERE report_id=? AND version=?",
+                (report_id, version),
+            ).fetchone()
+        if not row:
+            raise KeyError(f"report {report_id} version {version} not found")
+        row_dict = _json_fields(dict(row), ["payload_json", "evidence_json", "source_event_ids_json", "corrections_json"])
+
+        canonical = json.dumps(row_dict.get("payload_json", row_dict), sort_keys=True, separators=(",", ":"))
+        payload_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+        signing_key_id = signing_key_id or "sandbox-default"
+        secret = self._secret
+        signature = hmac.new(secret, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+        snapshot_id = new_id("snapshot")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO report_snapshots(
+                    snapshot_id,report_id,report_version,payload_hash,signature,
+                    signing_key_id,signed_at,created_at
+                ) VALUES(?,?,?,?,?,?,?,?)
+                """,
+                (snapshot_id, report_id, version, payload_hash, signature,
+                 signing_key_id, now, now),
+            )
+        self.audit(
+            "ai.report_snapshot_signed",
+            actor=actor,
+            payload={"snapshot_id": snapshot_id, "report_id": report_id, "report_version": version, "signing_key_id": signing_key_id},
+        )
+        return {
+            "snapshot_id": snapshot_id,
+            "report_id": report_id,
+            "report_version": version,
+            "payload_hash": payload_hash,
+            "signature": signature,
+            "signing_key_id": signing_key_id,
+            "signed_at": now,
+        }
+
+    def verify_report_snapshot(self, snapshot_id: str) -> dict[str, Any]:
+        """Verify a snapshot's HMAC signature. Returns valid: true/false."""
+        import hashlib
+        import hmac
+
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM report_snapshots WHERE snapshot_id=?", (snapshot_id,)).fetchone()
+        if not row:
+            raise KeyError("snapshot not found")
+        row = dict(row)
+
+        # Recompute hash from the stored report payload at that version.
+        with self.connect() as conn:
+            report_row = conn.execute(
+                "SELECT * FROM reports WHERE report_id=? AND version=?",
+                (row["report_id"], row["report_version"]),
+            ).fetchone()
+        if not report_row:
+            raise KeyError(f"report {row['report_id']} version {row['report_version']} not found")
+        report_dict = _json_fields(dict(report_row), ["payload_json", "evidence_json", "source_event_ids_json", "corrections_json"])
+
+        canonical = json.dumps(report_dict.get("payload_json", report_dict), sort_keys=True, separators=(",", ":"))
+        expected = hmac.new(self._secret, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+        valid = hmac.compare_digest(expected, row["signature"])
+        return {
+            "snapshot_id": snapshot_id,
+            "report_id": row["report_id"],
+            "report_version": row["report_version"],
+            "valid": valid,
+            "signing_key_id": row["signing_key_id"],
+            "signed_at": row["signed_at"],
+            "payload_hash": row["payload_hash"],
+        }
+
+    def list_report_snapshots(self, report_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM report_snapshots WHERE report_id=? ORDER BY report_version, created_at",
+                (report_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # ---------- conditional scheduled reservation + sandbox payment + QR ----------
     def create_scheduled_trip(

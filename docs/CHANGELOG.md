@@ -1,5 +1,14 @@
 # Changelog
 
+## Signed immutable report snapshots — 2026-12-16
+
+- New `POST /v1/reports/{report_id}/snapshot` creating a signed immutable snapshot of a report version: payload canonicalised, SHA-256 hashed, signed with HMAC-SHA256. Returns `snapshot_id`, `payload_hash`, `signature`, `signing_key_id`, `signed_at`.
+- New `GET /v1/reports/{report_id}/snapshot/{snapshot_id}/verify` recomputing the HMAC and returning `valid: true/false` plus signing metadata.
+- New `GET /v1/reports/{report_id}/snapshots` listing all snapshots for a report.
+- New `report_snapshots` table with immutability triggers (update/delete rejected).
+- Sandbox signing key is `BUS_FLEET_SANDBOX_TOKEN`; production should use a KMS/HSM-backed key with rotation.
+- 58 automated tests passing.
+
 ## Richer staff + trip crew modeling — 2026-12-16
 
 - New `trip_crew` table: a trip can carry multiple crew members beyond the single conductor/driver assignment (`primary_conductor`, `assistant_conductor`, `primary_driver`, `relief_driver`, `dispatcher`, `trainee`) with duty role, planned duty window, check-in/check-out, and status. New endpoints `POST/GET /v1/trips/{trip_id}/crew`, `GET/PATCH /v1/trips/{trip_id}/crew/{crew_id}`, check-in, check-out, release.

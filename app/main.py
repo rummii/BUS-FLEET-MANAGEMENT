@@ -1615,6 +1615,33 @@ def approve_ai_report(report_id: str, payload: ReportReviewIn, request: Request)
     return store.review_report(report_id, action="approve_final", reviewer=user, corrections=payload.corrections, note=payload.note)
 
 
+# ---------- signed immutable report snapshots ----------
+
+@app.post("/v1/reports/{report_id}/snapshot")
+def create_report_snapshot(report_id: str, payload: ReportSnapshotIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"fleet_manager", "dispatcher", "admin", "operator", "auditor", "finance", "mechanic", "conductor"})
+    return store.sign_report_snapshot(
+        report_id=report_id,
+        version=payload.version,
+        signing_key_id=payload.signing_key_id,
+        actor=actor(request),
+    )
+
+
+@app.get("/v1/reports/{report_id}/snapshot/{snapshot_id}/verify")
+def verify_report_snapshot_endpoint(report_id: str, snapshot_id: str) -> dict[str, Any]:
+    result = store.verify_report_snapshot(snapshot_id)
+    if result["report_id"] != report_id:
+        raise HTTPException(status_code=404, detail="snapshot does not belong to this report")
+    return result
+
+
+@app.get("/v1/reports/{report_id}/snapshots")
+def list_report_snapshots_endpoint(report_id: str) -> dict[str, Any]:
+    snapshots = store.list_report_snapshots(report_id)
+    return {"report_id": report_id, "snapshots": snapshots, "count": len(snapshots)}
+
+
 @app.post("/v1/maintenance/work-orders/{work_order_id}/schedule")
 def schedule_work_order(work_order_id: str, request: Request) -> dict[str, Any]:
     user = require_role(request, MAINTENANCE_ROLES)

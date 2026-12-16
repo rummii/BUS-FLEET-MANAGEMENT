@@ -225,6 +225,9 @@ GET  /v1/ai/reports/{report_id}
 POST /v1/ai/reports/{report_id}/review
 POST /v1/ai/reports/{report_id}/correct
 POST /v1/ai/reports/{report_id}/approve-final
+POST /v1/reports/{report_id}/snapshot
+GET  /v1/reports/{report_id}/snapshot/{snapshot_id}/verify
+GET  /v1/reports/{report_id}/snapshots
 POST /v1/maintenance/ai-report
 POST /v1/maintenance-tablet/ai-report
 POST /v1/efficiency/reports/draft
@@ -234,3 +237,8 @@ POST /v1/maintenance/ai-report...
 `POST /v1/ai/assist` kinds `trip`, `maintenance`, `fleet`, `efficiency`, `financial`, `maintenance_report`, `service_roster`, `fleet_efficiency`. Local provider uses verified backend reads + evidence + deterministic checks + no external model + no hallucination; output schema fields `conditional`, `measured`, `conductor_reported`, `invoice_verified`, `estimated`, `inferred`, `conditional`, `verified`, `allocated`, `unknown`, `disputed`, `corrected`, `final`, `evidence`, `contradictions`, `unknown`, `confidence`, `source`, `version`, `policy`, `review`. Conditional recommendation + not conclusion + safety + payment + revenue + accounting + mechanical + inspection + verification + qualified + human + review + correction + reversal + responsibility + evidence + source + policy + version + reproducibility + evaluation + audit + retention + accuracy + drift + prompt injection + permission + privacy + scope + output + correction + approval + disclaimer. Review action `accept`, `reject`, `correct`, `defer`, `approve_final`, `add_investigation_finding`; appends new version + original + correction + reason + evidence + reviewer + approval + source + version + timestamp; no silent + retroactive + AI + policy + responsibility + verification + reconciliation + safety + payment + accounting + release + inspection + review + correction + version + audit + retention + evidence + source + responsibility + verification + approval + policy + qualified + human + review + version + correction + reversal + responsibility + verification.
 
 `GET /v1/trips/{trip_id}/ai-report/readable?currency=PHP` is the human-readable projection of the assistive AI trip draft used by the Admin AI Report section: labelled sections (Trip, Distance and GPS, Passengers and cash, Trip cost, Financial controls), stopovers table, plain-language findings with severities, recommendations and conditional causes flagged as "investigate, not conclusions", evidence and review status, plus `raw` with the untouched machine record. A missing measurement reads as "Not recorded", never zero; distance is GPS only with the odometer pair shown as a cross-check; the draft carries the same disclaimer and cannot certify or approve anything.
+
+`POST /v1/reports/{report_id}/snapshot` creates a signed immutable snapshot of a report version: the payload is canonicalised, SHA-256 hashed, and signed with HMAC-SHA256. Returns `snapshot_id`, `payload_hash`, `signature`, `signing_key_id`, `signed_at`. Snapshots are immutable (database triggers reject update/delete).
+`GET /v1/reports/{report_id}/snapshot/{snapshot_id}/verify` recomputes the HMAC and returns `valid: true/false` plus `signing_key_id` and `signed_at`.
+`GET /v1/reports/{report_id}/snapshots` lists all snapshots for a report.
+Sandbox signing key is `BUS_FLEET_SANDBOX_TOKEN`; production should use a KMS/HSM-backed key with rotation.

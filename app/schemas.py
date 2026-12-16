@@ -784,3 +784,14 @@ class CctvHeadcountIn(BaseModel):
     timestamp: str | None = None
     confidence: float | None = Field(default=None, ge=0, le=1)
     evidence_ids: list[str] = Field(default_factory=list)
+
+
+# ---------- Signed immutable report snapshots ----------
+
+class ReportSnapshotIn(BaseModel):
+    version: int | None = None
+    signing_key_id: str | None = None
+
+
+class ReportSnapshotVerifyIn(BaseModel):
+    pass

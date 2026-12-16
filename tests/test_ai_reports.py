@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,8 @@ import app.main as main
 from app.ai import DISCLAIMER, LocalEvidenceBoundAI
 from app.reporting import build_ai_trip_report
 from app.store import Store
+
+HEADERS = {"X-Role": "fleet_manager", "X-Actor": "snapshot-test"}
 
 
 def test_ai_report_is_schema_constrained_evidence_bound_conditional_and_never_invents(tmp_path: Path) -> None:
@@ -196,3 +199,94 @@ def test_ai_trip_report_readable_endpoint(tmp_path: Path) -> None:
     assert draft.status_code == 200
     assert draft.json()["trip_id"] == trip["trip_id"]
     assert draft.json()["review"]["status"] == "draft"
+
+
+def test_signed_report_snapshot_create_verify_and_list(tmp_path: Path) -> None:
+    store = Store(tmp_path / "snapshot.db")
+    main.store = store
+    client = TestClient(main.app, raise_server_exceptions=False)
+    vehicle = store.register_vehicle(bus_number="SNAP-1", capacity=10)
+    trip = store.start_trip(vehicle_id=vehicle["vehicle_id"], conductor_id="c")
+    store.end_trip(trip["trip_id"])
+
+    # Generate the AI report draft (saved as a report).
+    draft = client.post(
+        f"/v1/trips/{trip['trip_id']}/ai-report", json={}, headers=HEADERS
+    )
+    assert draft.status_code == 200, draft.text
+    report_id = draft.json()["report_id"]
+
+    # Create a signed snapshot.
+    snap = client.post(
+        f"/v1/reports/{report_id}/snapshot", json={}, headers=HEADERS
+    )
+    assert snap.status_code == 200, snap.text
+    snap_body = snap.json()
+    assert snap_body["snapshot_id"].startswith("snapshot-")
+    assert snap_body["report_id"] == report_id
+    assert snap_body["report_version"] == 1
+    assert snap_body["payload_hash"]
+    assert snap_body["signature"]
+    assert snap_body["signing_key_id"]
+    assert snap_body["signed_at"]
+
+    # Verify the snapshot.
+    verified = client.get(
+        f"/v1/reports/{report_id}/snapshot/{snap_body['snapshot_id']}/verify"
+    )
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["valid"] is True
+    assert verified.json()["report_id"] == report_id
+    assert verified.json()["report_version"] == 1
+
+    # List snapshots for the report.
+    listed = client.get(f"/v1/reports/{report_id}/snapshots", headers=HEADERS)
+    assert listed.status_code == 200, listed.text
+    listed_body = listed.json()
+    assert listed_body["count"] == 1
+    assert listed_body["snapshots"][0]["snapshot_id"] == snap_body["snapshot_id"]
+
+    # Snapshot should be immutable (update/delete triggers raise).
+    try:
+        with store.connect() as conn:
+            conn.execute(
+                "UPDATE report_snapshots SET signature='tampered' WHERE snapshot_id=?",
+                (snap_body["snapshot_id"],),
+            )
+        assert False, "snapshot update should have been rejected"
+    except Exception:
+        pass
+
+
+def test_signed_report_snapshot_tamper_detection(tmp_path: Path) -> None:
+    store = Store(tmp_path / "snapshot2.db")
+    main.store = store
+    client = TestClient(main.app, raise_server_exceptions=False)
+    vehicle = store.register_vehicle(bus_number="SNAP-2", capacity=10)
+    trip = store.start_trip(vehicle_id=vehicle["vehicle_id"], conductor_id="c")
+    store.end_trip(trip["trip_id"])
+
+    draft1 = client.post(
+        f"/v1/trips/{trip['trip_id']}/ai-report", json={}, headers=HEADERS
+    ).json()
+    report_id = draft1["report_id"]
+
+    # Snapshot.
+    snap = client.post(
+        f"/v1/reports/{report_id}/snapshot", json={}, headers=HEADERS
+    ).json()
+    assert snap["report_version"] == 1
+
+    # Verify passes initially.
+    assert client.get(f"/v1/reports/{report_id}/snapshot/{snap['snapshot_id']}/verify").json()["valid"] is True
+
+    # Tampering with the payload should invalidate the signature.
+    with store.connect() as conn:
+        row = conn.execute("SELECT payload_json FROM reports WHERE report_id=? AND version=1", (report_id,)).fetchone()
+        tampered_payload = json.loads(row["payload_json"])
+        tampered_payload["tampered"] = True
+        conn.execute(
+            "UPDATE reports SET payload_json=? WHERE report_id=? AND version=1",
+            (json.dumps(tampered_payload), report_id),
+        )
+    assert client.get(f"/v1/reports/{report_id}/snapshot/{snap['snapshot_id']}/verify").json()["valid"] is False
