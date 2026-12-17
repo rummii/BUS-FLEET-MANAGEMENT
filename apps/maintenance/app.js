@@ -202,6 +202,7 @@ function compactWorkOrders(orders) {
     sections: [{
       title: 'Work Orders (' + orders.length + ')',
       collapsible: true,
+      items: [],
       children: orders.map(wo => ({
         title: wo.title || 'Not recorded',
         status: wo.safety_critical ? 'critical' : (wo.status === 'completed' ? 'ok' : 'warning'),
@@ -233,6 +234,7 @@ function compactInvoices(invoices) {
     sections: [{
       title: 'Invoices (' + invoices.length + ')',
       collapsible: true,
+      items: [],
       children: invoices.map(inv => ({
         title: inv.invoice_number || 'Not recorded',
         status: inv.verified ? 'ok' : 'warning',
