@@ -77,6 +77,33 @@ function renderReportItem(item) {
     '<dd><span class="report-value">' + escapeHtml(display) + '</span>' + hint + '</dd></div>';
 }
 
+function renderReportItems(items) {
+  return Array.isArray(items) && items.length
+    ? '<dl class="report-grid">' + items.map(renderReportItem).join('') + '</dl>'
+    : '<p class="unknown">' + NOT_RECORDED + '</p>';
+}
+
+function renderReportSubsections(children) {
+  if (!Array.isArray(children) || !children.length) return '';
+  return children.map(child =>
+    '<section class="report-subsection status-' + escapeHtml(child.status || 'ok') + '">' +
+    '<h5>' + escapeHtml(child.title || 'Details') + '</h5>' +
+    renderReportItems(child.items) +
+    '</section>'
+  ).join('');
+}
+
+function renderReportSection(section) {
+  const body = renderReportItems(section.items) + renderReportSubsections(section.children);
+  if (section.collapsible) {
+    const badge = section.badge ? '<span class="report-badge">' + escapeHtml(String(section.badge)) + '</span>' : '';
+    return '<details class="report-section report-collapsible status-' + escapeHtml(section.status || 'ok') + '">' +
+      '<summary><span class="report-collapsible-title">' + escapeHtml(section.title || 'Details') + '</span>' + badge + '</summary>' +
+      '<div class="report-collapsible-body">' + body + '</div></details>';
+  }
+  return '<section class="report-section"><h4>' + escapeHtml(section.title || 'Details') + '</h4>' + body + '</section>';
+}
+
 function renderReport(report) {
   let html = '<div class="report">';
   if (report.headline) html += '<p class="report-headline">' + escapeHtml(report.headline) + '</p>';
@@ -87,13 +114,7 @@ function renderReport(report) {
     html += '<p class="report-status">' + escapeHtml(label) + '</p>';
   }
   html += renderFindings(report.findings);
-  html += report.sections.map(section =>
-    '<section class="report-section"><h4>' + escapeHtml(section.title || 'Details') + '</h4>' +
-    (section.items.length
-      ? '<dl class="report-grid">' + section.items.map(renderReportItem).join('') + '</dl>'
-      : '<p class="unknown">' + NOT_RECORDED + '</p>') +
-    '</section>'
-  ).join('');
+  html += report.sections.map(renderReportSection).join('');
   Object.entries(report).forEach(([key, value]) => {
     if (REPORT_INTERNAL_KEYS.has(key)) return;
     if (value == null || (Array.isArray(value) && !value.length)) return;

@@ -1086,21 +1086,46 @@ def _remaining_display(value: float | None, unit: str, *, decimals: int = 1) -> 
     return f"{amount:,.{decimals}f} {unit} remaining", STATUS_WARNING
 
 
-def _maintenance_attention_section(item: dict[str, Any], index: int) -> dict[str, Any]:
-    due_status = str(item.get("due_status") or "unknown")
-    due_label = MAINTENANCE_DUE_STATUS_LABELS.get(
+ATTENTION_DUE_STATUS_RANK = {
+    "overdue_safety_check": 0,
+    "overdue": 1,
+    "due": 2,
+    "inspection_required": 3,
+    "due_soon": 4,
+    "unknown": 5,
+    "ok": 6,
+}
+
+
+def _attention_due_label(due_status: str) -> str:
+    return MAINTENANCE_DUE_STATUS_LABELS.get(
         due_status, _sentence_label(humanise_unknown(due_status))
     )
+
+
+def _attention_is_critical(due_status: str, safety_critical: bool) -> bool:
+    return due_status in {"overdue", "overdue_safety_check"} or (
+        safety_critical and due_status != "ok"
+    )
+
+
+def _attention_component_title(item: dict[str, Any], index: int) -> str:
+    component_type = str(item.get("component_type") or "")
+    component_label = MAINTENANCE_COMPONENT_LABELS.get(
+        component_type, _sentence_label(humanise_unknown(component_type))
+    )
+    return item.get("service_name") or component_label or f"Component {index}"
+
+
+def _maintenance_attention_items(item: dict[str, Any], index: int) -> list[dict[str, Any]]:
+    due_status = str(item.get("due_status") or "unknown")
+    due_label = _attention_due_label(due_status)
     priority = str(item.get("priority") or "routine")
     priority_label = MAINTENANCE_PRIORITY_LABELS.get(
         priority, _sentence_label(humanise_unknown(priority))
     )
     safety_critical = bool(item.get("safety_critical"))
-    status_tone = (
-        STATUS_CRITICAL
-        if due_status in {"overdue", "overdue_safety_check"} or (safety_critical and due_status != "ok")
-        else STATUS_WARNING
-    )
+    status_tone = STATUS_CRITICAL if _attention_is_critical(due_status, safety_critical) else STATUS_WARNING
     due_reasons = list(item.get("due_reasons") or [])
     overdue_reasons = list(item.get("overdue_reasons") or [])
     due_soon_reasons = list(item.get("due_soon_reasons") or [])
@@ -1114,7 +1139,6 @@ def _maintenance_attention_section(item: dict[str, Any], index: int) -> dict[str
     action_label = _sentence_label(humanise_unknown(action_token)) if action_token else NOT_RECORDED
     confidence = item.get("confidence")
 
-    service_name = item.get("service_name") or component_label or f"Component {index}"
     km_display, km_status = _remaining_display(item.get("km_remaining"), "km")
     hours_display, hours_status = _remaining_display(item.get("hours_remaining"), "hours")
     days_value = item.get("days_remaining")
@@ -1127,42 +1151,97 @@ def _maintenance_attention_section(item: dict[str, Any], index: int) -> dict[str
         text = humanise_list(tokens)
         return _sentence_label(text) if text else "None recorded"
 
+    return [
+        _item("Component", component_type, component_label),
+        _item("Due status", due_status, due_label, status=status_tone,
+              hint="Conditional reminder only — not a mechanical certification."),
+        _item("Priority", priority, priority_label,
+              status=STATUS_WARNING if priority in {"critical", "safety_critical"} else STATUS_OK),
+        _item("Safety critical", safety_critical, _yes_no(safety_critical),
+              status=STATUS_WARNING if safety_critical else STATUS_OK),
+        _item("Due now because", humanise_tokens(due_reasons), reason_display(due_reasons),
+              status=STATUS_WARNING if due_reasons else STATUS_OK),
+        _item("Overdue because", humanise_tokens(overdue_reasons), reason_display(overdue_reasons),
+              status=STATUS_CRITICAL if overdue_reasons else STATUS_OK),
+        _item("Due soon because", humanise_tokens(due_soon_reasons), reason_display(due_soon_reasons),
+              status=STATUS_WARNING if due_soon_reasons else STATUS_OK),
+        _item("Distance remaining", item.get("km_remaining"), km_display, status=km_status),
+        _item("Engine hours remaining", item.get("hours_remaining"), hours_display, status=hours_status),
+        _item("Days remaining", days_value, days_display, status=days_status),
+        _item("Recommended action", action_token, action_label,
+              status=STATUS_WARNING if due_status not in {"ok", "unknown"} else STATUS_UNKNOWN,
+              hint="Action requires qualified inspection and mechanic approval."),
+        _item("Evidence", humanise_tokens(evidence),
+              _sentence_label(humanise_list(evidence)) if evidence else "None recorded",
+              status=STATUS_OK),
+        _item("Unknown fields", humanise_tokens(unknowns),
+              _sentence_label(humanise_list(unknowns)) if unknowns else "None recorded",
+              status=STATUS_UNKNOWN if unknowns else STATUS_OK,
+              hint="Unknown is not zero: a blank item means the measurement was not recorded."),
+        _item("Confidence", confidence, format_percent(confidence),
+              status=STATUS_UNKNOWN if not confidence else STATUS_OK,
+              hint="Confidence in the reminder basis, not proof of component condition."),
+        _item("Component ID", item.get("component_id"), item.get("component_id") or NOT_RECORDED),
+    ]
+
+
+def _maintenance_vehicle_section(
+    vehicle_id: str | None,
+    components: list[tuple[int, dict[str, Any]]],
+    *,
+    index: int,
+) -> dict[str, Any]:
+    """One collapsible bus row; its components are nested inside the dropdown."""
+    count = len(components)
+    safety_count = sum(1 for _, item in components if item.get("safety_critical"))
+    statuses = [str(item.get("due_status") or "unknown") for _, item in components]
+    worst_status = min(statuses, key=lambda s: ATTENTION_DUE_STATUS_RANK.get(s, 5))
+    worst_label = _attention_due_label(worst_status)
+    critical = any(
+        _attention_is_critical(str(item.get("due_status") or "unknown"), bool(item.get("safety_critical")))
+        for _, item in components
+    )
+    actions: list[str] = []
+    for _, item in components:
+        token = str(item.get("recommended_action") or "")
+        if token:
+            label = _sentence_label(humanise_unknown(token))
+            if label not in actions:
+                actions.append(label)
+    noun = "component" if count == 1 else "components"
+    verb = "needs" if count == 1 else "need"
+    badge = f"{safety_count} safety-critical · {worst_label}" if safety_count else worst_label
+    children = []
+    for component_index, item in components:
+        due_status = str(item.get("due_status") or "unknown")
+        component_critical = _attention_is_critical(due_status, bool(item.get("safety_critical")))
+        children.append(
+            {
+                "id": f"component_{item.get('component_id') or component_index}",
+                "title": f"{_attention_component_title(item, component_index)} — {_attention_due_label(due_status)}",
+                "status": STATUS_CRITICAL if component_critical else STATUS_WARNING,
+                "items": _maintenance_attention_items(item, component_index),
+            }
+        )
     return {
-        "id": f"maintenance_{item.get('component_id') or index}",
-        "title": f"{service_name} — {item.get('vehicle_id') or NOT_RECORDED}",
+        "id": f"attention_vehicle_{vehicle_id or index}",
+        "title": f"{vehicle_id or NOT_RECORDED} — {count} {noun} {verb} attention",
+        "collapsible": True,
+        "status": STATUS_CRITICAL if critical else STATUS_WARNING,
+        "badge": badge,
         "items": [
-            _item("Component", component_type, component_label),
-            _item("Vehicle", item.get("vehicle_id"), item.get("vehicle_id") or NOT_RECORDED),
-            _item("Due status", due_status, due_label, status=status_tone,
-                  hint="Conditional reminder only — not a mechanical certification."),
-            _item("Priority", priority, priority_label,
-                  status=STATUS_WARNING if priority in {"critical", "safety_critical"} else STATUS_OK),
-            _item("Safety critical", safety_critical, _yes_no(safety_critical),
-                  status=STATUS_WARNING if safety_critical else STATUS_OK),
-            _item("Due now because", humanise_tokens(due_reasons), reason_display(due_reasons),
-                  status=STATUS_WARNING if due_reasons else STATUS_OK),
-            _item("Overdue because", humanise_tokens(overdue_reasons), reason_display(overdue_reasons),
-                  status=STATUS_CRITICAL if overdue_reasons else STATUS_OK),
-            _item("Due soon because", humanise_tokens(due_soon_reasons), reason_display(due_soon_reasons),
-                  status=STATUS_WARNING if due_soon_reasons else STATUS_OK),
-            _item("Distance remaining", item.get("km_remaining"), km_display, status=km_status),
-            _item("Engine hours remaining", item.get("hours_remaining"), hours_display, status=hours_status),
-            _item("Days remaining", days_value, days_display, status=days_status),
-            _item("Recommended action", action_token, action_label,
-                  status=STATUS_WARNING if due_status not in {"ok", "unknown"} else STATUS_UNKNOWN,
-                  hint="Action requires qualified inspection and mechanic approval."),
-            _item("Evidence", humanise_tokens(evidence),
-                  _sentence_label(humanise_list(evidence)) if evidence else "None recorded",
-                  status=STATUS_OK),
-            _item("Unknown fields", humanise_tokens(unknowns),
-                  _sentence_label(humanise_list(unknowns)) if unknowns else "None recorded",
-                  status=STATUS_UNKNOWN if unknowns else STATUS_OK,
-                  hint="Unknown is not zero: a blank item means the measurement was not recorded."),
-            _item("Confidence", confidence, format_percent(confidence),
-                  status=STATUS_UNKNOWN if not confidence else STATUS_OK,
-                  hint="Confidence in the reminder basis, not proof of component condition."),
-            _item("Component ID", item.get("component_id"), item.get("component_id") or NOT_RECORDED),
+            _item("Vehicle", vehicle_id, vehicle_id or NOT_RECORDED),
+            _item("Components needing attention", count, format_count(count),
+                  status=STATUS_WARNING),
+            _item("Safety-critical components", safety_count, format_count(safety_count),
+                  status=STATUS_WARNING if safety_count else STATUS_OK),
+            _item("Worst due status", worst_status, worst_label,
+                  status=STATUS_CRITICAL if critical else STATUS_WARNING),
+            _item("Recommended actions", humanise_tokens(actions),
+                  "; ".join(actions) if actions else NOT_RECORDED,
+                  status=STATUS_WARNING if actions else STATUS_UNKNOWN),
         ],
+        "children": children,
     }
 
 
@@ -1170,14 +1249,15 @@ def build_maintenance_exceptions_report(
     data: dict[str, Any],
     *,
     currency: str = "PHP",
-    attention_limit: int = 10,
+    attention_limit: int = 50,
     attention_offset: int = 0,
     include_raw: bool = False,
 ) -> dict[str, Any]:
     """Human-readable shaping of maintenance attention + reconciliation exceptions.
 
-    Attention components are paged (default 10) and raw records are opt-in so
-    the report size stays bounded as the fleet grows.
+    Attention is grouped by bus and paged by bus (default 50 buses per page).
+    Each bus is a collapsible dropdown containing its component details. Raw
+    records are opt-in so the report stays bounded as the fleet grows.
     """
     findings: list[dict[str, Any]] = []
 
@@ -1185,10 +1265,30 @@ def build_maintenance_exceptions_report(
         findings.append({"severity": severity, "code": code, "message": message})
 
     attention = list(data.get("maintenance_attention") or [])
-    total_attention = len(attention)
+    total_components = len(attention)
     limit = max(1, min(int(attention_limit), 100))
     offset = max(0, int(attention_offset))
-    attention_page = attention[offset : offset + limit]
+
+    grouped: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for index, item in enumerate(attention, start=1):
+        vehicle_key = str(item.get("vehicle_id") or NOT_RECORDED)
+        grouped.setdefault(vehicle_key, []).append((index, item))
+
+    def vehicle_sort_key(pair: tuple[str, list[tuple[int, dict[str, Any]]]]) -> tuple[int, int, str]:
+        vehicle_key, components = pair
+        critical = any(
+            _attention_is_critical(
+                str(item.get("due_status") or "unknown"),
+                bool(item.get("safety_critical")),
+            )
+            for _, item in components
+        )
+        safety = any(bool(item.get("safety_critical")) for _, item in components)
+        return (0 if critical else 1, 0 if safety else 1, vehicle_key)
+
+    vehicles = sorted(grouped.items(), key=vehicle_sort_key)
+    total_vehicles = len(vehicles)
+    vehicle_page = vehicles[offset : offset + limit]
 
     reconciliation = data.get("reconciliation") or {}
     human_review_required = bool(data.get("human_review_required"))
@@ -1199,35 +1299,31 @@ def build_maintenance_exceptions_report(
 
     unknowns_raw: set[str] = set()
     safety_count = 0
+    critical_count = 0
     for item in attention:
         unknowns_raw.update(str(token) for token in (item.get("unknowns") or []))
         if item.get("safety_critical"):
             safety_count += 1
+        if _attention_is_critical(str(item.get("due_status") or "unknown"), bool(item.get("safety_critical"))):
+            critical_count += 1
     unknowns_raw.update(str(token) for token in (reconciliation.get("unknowns") or []))
 
-    if total_attention:
+    if total_vehicles:
+        bus_noun = "bus" if total_vehicles == 1 else "buses"
+        bus_verb = "requires" if total_vehicles == 1 else "require"
+        component_noun = "component" if total_components == 1 else "components"
+        message = (
+            f"{total_vehicles} {bus_noun} {bus_verb} maintenance attention across "
+            f"{total_components} {component_noun}"
+        )
+        if safety_count:
+            message += f" ({safety_count} safety-critical)"
+        message += ". Expand a bus below for details."
         finding(
-            SEVERITY_CRITICAL if safety_count else SEVERITY_WARNING,
+            SEVERITY_CRITICAL if critical_count else SEVERITY_WARNING,
             "maintenance_attention",
-            f"{total_attention} component(s) require maintenance attention "
-            f"({safety_count} safety-critical).",
+            message,
         )
-    for item in attention_page:
-        service_name = item.get("service_name") or humanise_unknown(item.get("component_type"))
-        due_status = str(item.get("due_status") or "unknown")
-        due_label = MAINTENANCE_DUE_STATUS_LABELS.get(
-            due_status, _sentence_label(humanise_unknown(due_status))
-        )
-        severity = (
-            SEVERITY_CRITICAL
-            if due_status in {"overdue", "overdue_safety_check"}
-            or (item.get("safety_critical") and due_status != "ok")
-            else SEVERITY_WARNING
-        )
-        message = f"{service_name} ({item.get('vehicle_id') or NOT_RECORDED}): {due_label.lower()}."
-        if item.get("safety_critical"):
-            message += " Safety-critical — qualified inspection and mechanic approval required."
-        finding(severity, f"maintenance_{due_status}", message)
 
     balanced = bool(trial.get("balanced"))
     if not balanced:
@@ -1257,39 +1353,46 @@ def build_maintenance_exceptions_report(
     if not attention and not findings:
         finding(SEVERITY_INFO, "clean", "No maintenance or reconciliation exceptions were recorded.")
 
-    if total_attention:
-        page_start = offset + 1 if attention_page else 0
-        page_end = offset + len(attention_page)
+    if total_vehicles:
+        page_start = offset + 1 if vehicle_page else 0
+        page_end = offset + len(vehicle_page)
         shown_display = (
-            f"{page_start}–{page_end} of {total_attention}"
-            if attention_page
-            else f"No components at offset {offset} of {total_attention}"
+            f"{page_start}–{page_end} of {total_vehicles}"
+            if vehicle_page
+            else f"No buses at offset {offset} of {total_vehicles}"
         )
     else:
         shown_display = "0 of 0"
 
-    show_status = STATUS_WARNING if attention_page else STATUS_OK
+    show_status = STATUS_WARNING if vehicle_page else STATUS_OK
     sections: list[dict[str, Any]] = [
         {
             "id": "attention_summary",
             "title": "Attention Summary",
             "items": [
-                _item("Components requiring attention", total_attention, format_count(total_attention),
-                      status=STATUS_WARNING if attention_page else STATUS_OK),
-                _item("Safety-critical items", safety_count, format_count(safety_count),
+                _item("Buses requiring attention", total_vehicles, format_count(total_vehicles),
+                      status=STATUS_WARNING if total_vehicles else STATUS_OK),
+                _item("Components requiring attention", total_components, format_count(total_components),
+                      status=STATUS_WARNING if total_components else STATUS_OK),
+                _item("Safety-critical components", safety_count, format_count(safety_count),
                       status=STATUS_WARNING if safety_count else STATUS_OK),
-                _item("Components shown", len(attention_page), shown_display,
+                _item("Buses shown", len(vehicle_page), shown_display,
                       status=show_status,
-                      hint="Paged; request the next page for more components, or inspect one vehicle or component for full detail.",
-                      ),
+                      hint="Paged by bus; expand a bus below to see its components."),
                 _item("Human review required", human_review_required, _yes_no(human_review_required),
                       status=STATUS_WARNING if human_review_required else STATUS_OK),
             ],
         }
     ]
 
-    for index, item in enumerate(attention_page, start=offset + 1):
-        sections.append(_maintenance_attention_section(item, index))
+    for index, (vehicle_key, components) in enumerate(vehicle_page, start=offset + 1):
+        sections.append(
+            _maintenance_vehicle_section(
+                None if vehicle_key == NOT_RECORDED else vehicle_key,
+                components,
+                index=index,
+            )
+        )
 
     sections.append(
         {
@@ -1318,10 +1421,16 @@ def build_maintenance_exceptions_report(
         }
     )
 
-    if total_attention == 1:
-        headline = "Maintenance Exceptions — 1 component needs attention"
-    elif total_attention:
-        headline = f"Maintenance Exceptions — {total_attention} components need attention"
+    if total_vehicles == 1:
+        component_noun = "component" if total_components == 1 else "components"
+        headline = (
+            f"Maintenance Exceptions — 1 bus needs attention ({total_components} {component_noun})"
+        )
+    elif total_vehicles:
+        headline = (
+            f"Maintenance Exceptions — {total_vehicles} buses need attention "
+            f"({total_components} components)"
+        )
     else:
         headline = "Maintenance Exceptions — no maintenance items need attention"
 
@@ -1335,7 +1444,7 @@ def build_maintenance_exceptions_report(
         "notes": [
             "Conditional reminders only: they do not certify mechanical condition, safety, or replacement.",
             "Qualified inspection, verified evidence, and mechanic approval are required before acting.",
-            "Fleet report is summary + paged component rows; raw records are opt-in only.",
+            "Fleet report lists buses with attention items; expand a bus for component details. Raw records are opt-in only.",
             "Unknown is not zero: a blank value means the measurement was not recorded.",
         ],
     }

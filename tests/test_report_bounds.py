@@ -67,13 +67,17 @@ def test_fleet_reports_stay_bounded_and_omit_raw_by_default() -> None:
         }
     )
     assert "raw" not in exceptions
-    assert len(exceptions["sections"]) == 1 + 10 + 1
-    assert any("250 component(s)" in f["message"] for f in exceptions["findings"])
+    assert len(exceptions["sections"]) == 1 + 50 + 1
+    assert any("250 buses require maintenance attention" in f["message"] for f in exceptions["findings"])
     assert any(
-        i["label"] == "Components shown" and i["display"] == "1–10 of 250"
+        i["label"] == "Buses shown" and i["display"] == "1–50 of 250"
         for s in exceptions["sections"]
         for i in s["items"]
     )
+    bus_sections = [s for s in exceptions["sections"] if s.get("collapsible")]
+    assert len(bus_sections) == 50
+    assert all(s["title"].endswith("1 component needs attention") for s in bus_sections)
+    assert all(len(s["children"]) == 1 for s in bus_sections)
 
     page_two = build_maintenance_exceptions_report(
         {
@@ -82,9 +86,26 @@ def test_fleet_reports_stay_bounded_and_omit_raw_by_default() -> None:
             "human_review_required": True,
         },
         attention_limit=10,
-        attention_offset=10,
+        attention_offset=50,
     )
-    assert page_two["sections"][1]["title"].endswith("vehicle-10")
+    page_two_buses = [s for s in page_two["sections"] if s.get("collapsible")]
+    assert len(page_two_buses) == 10
+    assert not ({s["title"] for s in bus_sections} & {s["title"] for s in page_two_buses})
+
+    first_component = _attention(1)
+    second_component = dict(_attention(2), vehicle_id=first_component["vehicle_id"])
+    grouped = build_maintenance_exceptions_report(
+        {
+            "maintenance_attention": [first_component, second_component],
+            "reconciliation": reconciliation,
+            "human_review_required": True,
+        }
+    )
+    grouped_buses = [s for s in grouped["sections"] if s.get("collapsible")]
+    assert len(grouped_buses) == 1
+    assert grouped_buses[0]["collapsible"] is True
+    assert grouped_buses[0]["title"].endswith("2 components need attention")
+    assert len(grouped_buses[0]["children"]) == 2
 
     reconciliation_report = build_reconciliation_report(reconciliation)
     assert "raw" not in reconciliation_report

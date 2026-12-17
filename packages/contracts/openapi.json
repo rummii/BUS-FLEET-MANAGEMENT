@@ -6603,7 +6603,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "default": 10,
+              "default": 50,
               "title": "Attention Limit"
             }
           },

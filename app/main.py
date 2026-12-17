@@ -1393,7 +1393,7 @@ def maintenance_correction(payload: dict[str, Any], request: Request) -> dict[st
 @app.get("/v1/maintenance/exceptions")
 def maintenance_exceptions(
     currency: str = "PHP",
-    attention_limit: int = 10,
+    attention_limit: int = 50,
     attention_offset: int = 0,
     include_raw: bool = False,
 ) -> dict[str, Any]:
