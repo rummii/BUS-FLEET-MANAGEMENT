@@ -54,7 +54,7 @@
       <div class="field field-origin">
         <label for="booking-origin" class="caption-3">From</label>
         <div class="input-with-action">
-          <input id="booking-origin" name="origin" type="text" required autocomplete="off" value="EDSA Cubao">
+          <input id="booking-origin" name="origin" type="text" required autocomplete="off" value="EDSA Cubao" placeholder="e.g. EDSA Cubao">
           <button type="button" id="switch-location" class="icon-button" aria-label="Switch origin and destination" title="Switch location">
             <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M7 7h11m0 0-3-3m3 3-3 3M17 17H6m0 0 3-3m-3 3 3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
@@ -62,11 +62,11 @@
       </div>
       <div class="field field-destination">
         <label for="booking-destination" class="caption-3">To</label>
-        <input id="booking-destination" name="destination" type="text" autocomplete="off">
+        <input id="booking-destination" name="destination" type="text" autocomplete="off" placeholder="e.g. Legazpi">
       </div>
       <div class="field field-date">
-        <label for="booking-date" class="caption-3">Trip date</label>
-        <input id="booking-date" name="date" type="date" required>
+        <label for="booking-date" class="caption-3">Trip date (example: 2026-12-20)</label>
+        <input id="booking-date" name="date" type="date" required placeholder="e.g. 2026-12-20">
       </div>
       <div class="search-actions">
         <button type="submit" id="search-trips" class="button-md">Search trips</button>
@@ -88,7 +88,7 @@
     <h2 id="tracking-heading" class="heading-4">Find a bus by number</h2>
     <form id="tracking-form" class="tracking-form">
       <label for="bus-number" class="caption-3">Bus number, fleet number, or registration alias</label>
-      <input id="bus-number" name="bus-number" required autocomplete="off">
+      <input id="bus-number" name="bus-number" required autocomplete="off" placeholder="e.g. PROV-001 or BF-101">
       <button type="submit" class="button-md">Find live location</button>
     </form>
     <div id="tracking-status" role="status" aria-live="polite"></div>
@@ -100,12 +100,12 @@
     <h2 id="booking-management-heading" class="heading-4">Booking management</h2>
     <div class="retrieve-booking">
       <label for="retrieve-reservation-id" class="caption-3">Reservation ID</label>
-      <input id="retrieve-reservation-id" type="text">
+      <input id="retrieve-reservation-id" type="text" placeholder="e.g. reservation-1234abcd">
       <button id="retrieve-booking" type="button" class="button-md button-secondary">Retrieve booking</button>
     </div>
     <div class="booking-toolbar">
       <button id="load-bookings" type="button" class="button-md button-secondary">Load bookings</button>
-      <label class="check-label" for="cancel-reason">Cancellation reason <input id="cancel-reason" value="customer request"></label>
+      <label class="check-label" for="cancel-reason">Cancellation reason <input id="cancel-reason" value="customer request" placeholder="e.g. customer request"></label>
     </div>
     <div id="bookings" class="result"></div>
     <div id="booking-action-status" class="booking-message" role="status" aria-live="polite"></div>

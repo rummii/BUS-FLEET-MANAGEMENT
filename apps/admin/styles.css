@@ -146,3 +146,4 @@ code.id-value{font-size:.75rem;white-space:nowrap}
   .nav-list li{border-bottom:none;border-right:1px solid #f0f2f5}
   .nav-link{padding:.5rem;white-space:nowrap}
 }
+input::placeholder,textarea::placeholder{color:#98a2b3;opacity:1}

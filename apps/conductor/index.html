@@ -32,7 +32,7 @@
       <option>off_route</option>
     </select>
   </label>
-  <label>Note (optional) <input id="so-note"></label>
+  <label>Note (optional) <input id="so-note" placeholder="e.g. Heavy traffic at checkpoint"></label>
   <button type="submit">Confirm Stopover Type</button>
 </form>
 <div id="stopover-type-output" class="result"></div>
@@ -49,7 +49,7 @@
       <option value="">Loading pending checkpoints...</option>
     </select>
   </label>
-  <label>Total onboard <input id="cp-total-onboard" type="number" min="0" required></label>
+  <label>Total onboard <input id="cp-total-onboard" type="number" min="0" required placeholder="e.g. 28 passengers"></label>
   <button type="submit">Submit Total Onboard</button>
 </form>
 <div id="checkpoint-output" class="result"></div>
@@ -60,8 +60,8 @@
 <section aria-labelledby="ticket-issuance-heading"><h2 id="ticket-issuance-heading">Issue Walk-On Ticket</h2>
 <p class="hint">Issue an anonymous QR boarding ticket when a walk-on passenger boards. Contains randomized ticket ID + version + signature only — no PII, no payment secrets.</p>
 <form id="ticket-issuance-form">
-  <label>Boarding location (optional) <input id="ti-location"></label>
-  <label>Expires in minutes <input id="ti-expires" type="number" min="1" value="60"></label>
+  <label>Boarding location (optional) <input id="ti-location" placeholder="e.g. Cubao Terminal"></label>
+  <label>Expires in minutes <input id="ti-expires" type="number" min="1" value="60" placeholder="e.g. 60 minutes"></label>
   <button type="submit">Issue Ticket QR</button>
 </form>
 <div id="ticket-issuance-output" class="result"></div>

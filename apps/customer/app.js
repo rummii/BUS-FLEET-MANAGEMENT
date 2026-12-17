@@ -278,9 +278,9 @@ function renderPassengerStep() {
       ${tripSummary()}
       <form id="passenger-form" class="passenger-form" novalidate>
         <label for="passenger-name" class="caption-3">Passenger name</label>
-        <input id="passenger-name" name="customer-name" type="text" required autocomplete="name">
+        <input id="passenger-name" name="customer-name" type="text" required autocomplete="name" placeholder="e.g. Juan Dela Cruz">
         <label for="passenger-contact" class="caption-3">Contact email (test data only)</label>
-        <input id="passenger-contact" name="customer-contact" type="email" autocomplete="email">
+        <input id="passenger-contact" name="customer-contact" type="email" autocomplete="email" placeholder="e.g. juan@example.com">
         <p class="form-error" id="passenger-error" role="alert" hidden></p>
         <div class="stage-actions">
           <button type="button" class="button-md button-secondary" id="back-to-trip">Back</button>

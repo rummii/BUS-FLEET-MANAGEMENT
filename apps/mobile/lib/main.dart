@@ -147,7 +147,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget trackingPage() => Column(children: [
-        TextField(controller: _busNumber, decoration: const InputDecoration(labelText: 'Bus number'), onSubmitted: (value) async { await run(() => api.get('/v1/buses/${Uri.encodeComponent(value)}/location')); }),
+        TextField(controller: _busNumber, decoration: const InputDecoration(labelText: 'Bus number', hintText: 'e.g. PROV-001 or BF-101'), onSubmitted: (value) async { await run(() => api.get('/v1/buses/${Uri.encodeComponent(value)}/location')); }),
         button('Find bus + live + last + stale + accuracy + occupancy + route', () async { await run(() => api.get('/v1/buses/${Uri.encodeComponent(_busNumber.text)}/location')); }),
       ]);
 

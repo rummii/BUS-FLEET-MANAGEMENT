@@ -100,7 +100,7 @@ if (!sessionStorage.getItem('admin_auth')) {
           <label>Bus number * <input id="bus-number" required maxlength="80" placeholder="e.g. BF-101"></label>
           <label>Plate number <input id="bus-plate" maxlength="40" placeholder="e.g. ABC 1234"></label>
           <label>Fleet number <input id="bus-fleet" maxlength="40" placeholder="e.g. FLT-07"></label>
-          <label>Capacity <input id="bus-capacity" type="number" min="0" max="500" value="30"></label>
+          <label>Capacity <input id="bus-capacity" type="number" min="0" max="500" value="30" placeholder="e.g. 30 seats"></label>
           <label>Vehicle model <input id="bus-model" maxlength="80" placeholder="e.g. Hino RK"></label>
           <label>Fuel type <input id="bus-fuel" maxlength="40" placeholder="e.g. diesel"></label>
           <button type="submit">Create Bus</button>
@@ -129,8 +129,8 @@ if (!sessionStorage.getItem('admin_auth')) {
             <option value="auditor">Auditor</option>
           </select></label>
           <label>Employee number <input id="staff-employee" maxlength="60" placeholder="e.g. EMP-0042"></label>
-          <label>Phone <input id="staff-phone" maxlength="40" placeholder="optional"></label>
-          <label>License number <input id="staff-license" maxlength="60" placeholder="optional"></label>
+          <label>Phone <input id="staff-phone" maxlength="40" placeholder="e.g. 0917-123-4567 (optional)"></label>
+          <label>License number <input id="staff-license" maxlength="60" placeholder="e.g. N01-23-456789 (optional)"></label>
           <button type="submit">Create Person</button>
         </form>
         <div id="staff-form-output" class="result"></div>
@@ -149,15 +149,15 @@ if (!sessionStorage.getItem('admin_auth')) {
           <label>Bus * <select id="sched-vehicle" required></select></label>
           <label>Origin * <input id="sched-origin" required placeholder="e.g. EDSA Cubao"></label>
           <label>Destination * <input id="sched-destination" required placeholder="e.g. San Fernando"></label>
-          <label>Departure * <input id="sched-start" type="datetime-local" required></label>
-          <label>Arrival * <input id="sched-end" type="datetime-local" required></label>
-          <label>Seats / capacity * <input id="sched-capacity" type="number" min="1" max="500" required value="45"></label>
+          <label>Departure * (example: 2026-12-20 07:30) <input id="sched-start" type="datetime-local" required placeholder="e.g. 2026-12-20 07:30"></label>
+          <label>Arrival * (example: 2026-12-20 12:30) <input id="sched-end" type="datetime-local" required placeholder="e.g. 2026-12-20 12:30"></label>
+          <label>Seats / capacity * <input id="sched-capacity" type="number" min="1" max="500" required value="45" placeholder="e.g. 45 seats"></label>
           <label>Fare per seat * <input id="sched-fare" type="number" min="0" step="0.01" required placeholder="e.g. 1665.00"></label>
           <label>Currency * <select id="sched-currency">
             <option value="PHP">PHP</option>
             <option value="USD">USD</option>
           </select></label>
-          <label>Trip code <input id="sched-code" maxlength="20" placeholder="optional; generated when blank"></label>
+          <label>Trip code <input id="sched-code" maxlength="20" placeholder="e.g. TRIP-001 (blank = auto)"></label>
           <button type="submit">Create Scheduled Trip</button>
         </form>
         <div id="scheduled-form-output" class="result"></div>
@@ -178,11 +178,11 @@ if (!sessionStorage.getItem('admin_auth')) {
             <option value="actual">Actual trip</option>
           </select></label>
           <label id="assign-scheduled-label">Scheduled trip * <select id="assign-scheduled-trip"></select></label>
-          <label id="assign-actual-label" hidden>Actual trip ID * <input id="assign-actual-trip" placeholder="trip-..."></label>
+          <label id="assign-actual-label" hidden>Actual trip ID * <input id="assign-actual-trip" placeholder="e.g. trip-a57bac4f-48c0-4782-9b30-bd56d54718a9"></label>
           <label>Bus * <select id="assign-vehicle" required></select></label>
           <label>Conductor <select id="assign-conductor"><option value="">— unassigned —</option></select></label>
           <label>Driver <select id="assign-driver"><option value="">— unassigned —</option></select></label>
-          <label>Notes <input id="assign-notes" maxlength="200" placeholder="optional"></label>
+          <label>Notes <input id="assign-notes" maxlength="200" placeholder="e.g. Morning shift (optional)"></label>
           <button type="submit">Create Assignment</button>
         </form>
         <div id="assignment-form-output" class="result"></div>
@@ -198,11 +198,11 @@ if (!sessionStorage.getItem('admin_auth')) {
     <section id="section-geofence" class="content-section">
       <div class="section-header"><h2>Vehicle Geofence (Depot Boundary)</h2><p class="section-hint">Set the depot geofence per vehicle. The fixed device auto-detects trip start when the bus departs this geofence.</p></div>
       <form id="geofence-form">
-        <label>Vehicle ID <input id="gf-vehicle-id" required></label>
-        <label>Depot Latitude <input id="gf-lat" type="number" step="any" required value="14.5547"></label>
-        <label>Depot Longitude <input id="gf-lon" type="number" step="any" required value="121.0244"></label>
-        <label>Radius meters <input id="gf-radius" type="number" min="50" value="500"></label>
-        <label>Geofence name <input id="gf-name" value="depot"></label>
+        <label>Vehicle ID <input id="gf-vehicle-id" required placeholder="e.g. vehicle-a6071bff-6d37-4624-b656-a30ec6f42882"></label>
+        <label>Depot Latitude <input id="gf-lat" type="number" step="any" required value="14.5547" placeholder="e.g. 14.5547"></label>
+        <label>Depot Longitude <input id="gf-lon" type="number" step="any" required value="121.0244" placeholder="e.g. 121.0244"></label>
+        <label>Radius meters <input id="gf-radius" type="number" min="50" value="500" placeholder="e.g. 500 metres"></label>
+        <label>Geofence name <input id="gf-name" value="depot" placeholder="e.g. depot"></label>
         <button type="submit">Set / Update Geofence</button>
       </form>
       <div id="geofence-output" class="result"></div>
@@ -221,7 +221,7 @@ if (!sessionStorage.getItem('admin_auth')) {
     <section id="section-trip-detail" class="content-section">
       <div class="section-header"><h2>Trip Detail — Review</h2><p class="section-hint">A plain-language report for one trip. Distance comes from the GPS trace only; anything that was never recorded is shown as “Not recorded”, never as zero. Cash and count figures are conductor-reported until they are reconciled.</p></div>
       <form id="trip-detail-form">
-        <label>Trip ID <input id="td-trip-id" required placeholder="trip-…"></label>
+        <label>Trip ID <input id="td-trip-id" required placeholder="e.g. trip-a57bac4f-48c0-4782-9b30-bd56d54718a9"></label>
         <button type="button" id="load-trip-detail">Load Trip Detail</button>
       </form>
       <div id="trip-detail-output" class="result"></div>
@@ -235,12 +235,12 @@ if (!sessionStorage.getItem('admin_auth')) {
     <section id="section-cash-handover" class="content-section">
       <div class="section-header"><h2>Cash Handover — Conductor &rarr; Admin</h2><p class="section-hint">Record the agreed cash amount handed over by the conductor. Conductor-collected cash stays pending reconciliation until accounting verifies it.</p></div>
       <form id="cash-handover-approve-form">
-        <label>Trip ID <input id="ch-trip-id" required></label>
-        <label>Collected by Conductor (minor units) <input id="ch-collected" type="number" min="0" required></label>
-        <label>Agreed by Admin (minor units) <input id="ch-agreed" type="number" min="0"></label>
-        <label>Handover / Receipt Reference <input id="ch-handover-id"></label>
-        <label>Admin ID <input id="ch-admin-id" value="admin-1"></label>
-        <label>Notes <input id="ch-notes"></label>
+        <label>Trip ID <input id="ch-trip-id" required placeholder="e.g. trip-a57bac4f-48c0-4782-9b30-bd56d54718a9"></label>
+        <label>Collected by Conductor (minor units) <input id="ch-collected" type="number" min="0" required placeholder="e.g. 125000 (minor units)"></label>
+        <label>Agreed by Admin (minor units) <input id="ch-agreed" type="number" min="0" placeholder="e.g. 125000 (minor units)"></label>
+        <label>Handover / Receipt Reference <input id="ch-handover-id" placeholder="e.g. RCPT-0001"></label>
+        <label>Admin ID <input id="ch-admin-id" value="admin-1" placeholder="e.g. admin-1"></label>
+        <label>Notes <input id="ch-notes" placeholder="e.g. Counted with conductor"></label>
         <button type="submit">Record Cash Handover</button>
       </form>
       <button id="refresh-cash-handovers" type="button">Load Handovers for Trip</button>
@@ -251,11 +251,11 @@ if (!sessionStorage.getItem('admin_auth')) {
     <section id="section-close-trip" class="content-section">
       <div class="section-header"><h2>Close Trip (Admin / Auditor Only)</h2><p class="section-hint">Close a trip only after: APC counts reviewed, cash handover agreed, and all stopovers reconciled.</p></div>
       <form id="close-trip-form">
-        <label>Trip ID <input id="ct-trip-id" required></label>
-        <label>Closing Reason <input id="ct-reason" required value="Trip completed and verified"></label>
-        <label>Final Revenue (minor units) <input id="ct-revenue" type="number" min="0"></label>
-        <label>Final Occupancy End <input id="ct-occupancy" type="number" min="0"></label>
-        <label>Approval Notes <input id="ct-notes"></label>
+        <label>Trip ID <input id="ct-trip-id" required placeholder="e.g. trip-a57bac4f-48c0-4782-9b30-bd56d54718a9"></label>
+        <label>Closing Reason <input id="ct-reason" required value="Trip completed and verified" placeholder="e.g. Trip completed and verified"></label>
+        <label>Final Revenue (minor units) <input id="ct-revenue" type="number" min="0" placeholder="e.g. 125000 (minor units)"></label>
+        <label>Final Occupancy End <input id="ct-occupancy" type="number" min="0" placeholder="e.g. 42 passengers"></label>
+        <label>Approval Notes <input id="ct-notes" placeholder="e.g. Counts and cash verified"></label>
         <button type="submit">Close Trip</button>
       </form>
       <div id="close-trip-output" class="result"></div>
@@ -265,12 +265,12 @@ if (!sessionStorage.getItem('admin_auth')) {
     <section id="section-daily-submission" class="content-section">
       <div class="section-header"><h2>Daily Submission to Accounting</h2><p class="section-hint">Submit the day's cash flow to the accounting department after all trips are closed and reconciled.</p></div>
       <form id="daily-submission-form">
-        <label>Submission Date <input id="ds-date" required></label>
-        <label>Total Cash (minor units) <input id="ds-cash" type="number" min="0" required></label>
-        <label>Total Trips <input id="ds-trips" type="number" min="0" required></label>
-        <label>Total Variance (minor units) <input id="ds-variance" type="number" min="0"></label>
-        <label>Accounting Period <input id="ds-period" value="2026-12"></label>
-        <label>Admin ID <input id="ds-admin" value="admin-1"></label>
+        <label>Submission Date <input id="ds-date" required placeholder="e.g. 2026-12-17"></label>
+        <label>Total Cash (minor units) <input id="ds-cash" type="number" min="0" required placeholder="e.g. 125000 (minor units)"></label>
+        <label>Total Trips <input id="ds-trips" type="number" min="0" required placeholder="e.g. 4 trips"></label>
+        <label>Total Variance (minor units) <input id="ds-variance" type="number" min="0" placeholder="e.g. 0 (minor units)"></label>
+        <label>Accounting Period <input id="ds-period" value="2026-12" placeholder="e.g. 2026-12"></label>
+        <label>Admin ID <input id="ds-admin" value="admin-1" placeholder="e.g. admin-1"></label>
         <button type="submit">Submit to Accounting</button>
       </form>
       <div id="daily-submission-output" class="result"></div>
@@ -287,8 +287,8 @@ if (!sessionStorage.getItem('admin_auth')) {
     <section id="section-crew" class="content-section">
       <div class="section-header"><h2>Trip Crew</h2><p class="section-hint">Multiple crew members can be assigned to a trip beyond the single conductor/driver assignment. Warnings (double-booking, expired certification, duty-hours beyond the conditional limit) are causes to investigate, not hard blocks.</p></div>
       <form id="crew-form">
-        <label>Trip ID <input id="crew-trip-id" required></label>
-        <label>Staff ID <input id="crew-staff-id" required></label>
+        <label>Trip ID <input id="crew-trip-id" required placeholder="e.g. trip-a57bac4f-48c0-4782-9b30-bd56d54718a9"></label>
+        <label>Staff ID <input id="crew-staff-id" required placeholder="e.g. staff-1234abcd"></label>
         <label>Position <select id="crew-position" required>
           <option value="primary_conductor">Primary Conductor</option>
           <option value="assistant_conductor">Assistant Conductor</option>
@@ -302,15 +302,15 @@ if (!sessionStorage.getItem('admin_auth')) {
           <option value="standby">Standby</option>
           <option value="relief">Relief</option>
         </select></label>
-        <label>Duty start <input id="crew-duty-start" placeholder="2026-12-20T07:30:00Z"></label>
-        <label>Duty end <input id="crew-duty-end" placeholder="2026-12-20T12:30:00Z"></label>
-        <label>Notes <input id="crew-notes" placeholder="optional"></label>
+        <label>Duty start <input id="crew-duty-start" placeholder="e.g. 2026-12-20T07:30:00Z"></label>
+        <label>Duty end <input id="crew-duty-end" placeholder="e.g. 2026-12-20T12:30:00Z"></label>
+        <label>Notes <input id="crew-notes" placeholder="e.g. Relief driver (optional)"></label>
         <button type="submit" id="add-crew">Assign Crew</button>
       </form>
       <div id="crew-form-output" class="result"></div>
       <div class="list-head">
         <h3>Crew on file for trip</h3>
-        <label>Trip ID <input id="crew-list-trip-id"></label>
+        <label>Trip ID <input id="crew-list-trip-id" placeholder="e.g. trip-a57bac4f-48c0-4782-9b30-bd56d54718a9"></label>
         <button id="load-crew" type="button">Load Crew</button>
         <button id="refresh-crew" type="button" class="secondary">Refresh</button>
       </div>
@@ -321,7 +321,7 @@ if (!sessionStorage.getItem('admin_auth')) {
     <section id="section-ai-report" class="content-section">
       <div class="section-header"><h2>AI Trip Report (Assistive Draft)</h2><p class="section-hint">AI draft only — human review required. AI cannot verify, approve, or certify revenue.</p></div>
       <form id="ai-report-form">
-        <label>Trip ID <input id="ai-trip-id" required></label>
+        <label>Trip ID <input id="ai-trip-id" required placeholder="e.g. trip-a57bac4f-48c0-4782-9b30-bd56d54718a9"></label>
         <button type="button" id="load-ai-report">Generate AI Report</button>
       </form>
       <div id="ai-report-output" class="result"></div>

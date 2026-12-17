@@ -35,24 +35,24 @@
   <p class="sub">Register vehicles and track components (tire, brake, mechanical, etc.).</p>
   <div class="form-group">
     <form id="component-form">
-      <label>Vehicle ID <input id="vehicle-id" required></label>
+      <label>Vehicle ID <input id="vehicle-id" required placeholder="e.g. vehicle-a6071bff-6d37-4624-b656-a30ec6f42882"></label>
       <label>Component type
         <select id="component-type"><option>tire</option><option>brake_pad</option><option>brake_rotor</option><option>brake_disc</option><option>brake_caliper</option><option>brake_fluid</option><option>engine</option><option>oil</option><option>oil_filter</option><option>air_filter</option><option>fuel_filter</option><option>transmission</option><option>clutch</option><option>suspension</option><option>steering</option><option>battery</option><option>belt</option><option>hose</option><option>wheel_alignment</option><option>inspection</option><option>other</option></select>
       </label>
-      <label>Name <input id="component-name"></label>
-      <label>Position <input id="position" placeholder="e.g. wheel_FL"></label>
-      <label>Serial <input id="serial"></label>
+      <label>Name <input id="component-name" placeholder="e.g. MotoLite battery"></label>
+      <label>Position <input id="position" placeholder="e.g. wheel_FL or Engine Bay"></label>
+      <label>Serial <input id="serial" placeholder="e.g. 123-456-789"></label>
       <label>Installed on (date) <input id="installed-at" placeholder="e.g. 2026-12-17"></label>
-      <label>Installation odometer <input id="installation-odometer" type="number" min="0" step="any"></label>
+      <label>Installation odometer <input id="installation-odometer" type="number" min="0" step="any" placeholder="e.g. 25000 km"></label>
       <label>Next due on (date) <input id="next-due-at" placeholder="e.g. 2027-01-16"></label>
-      <label>Next due odometer <input id="next-due-odometer" type="number" min="0" step="any"></label>
-      <label>Service interval km <input id="interval-km" type="number" min="0" step="any"></label>
-      <label>Service interval days <input id="interval-days" type="number" min="0"></label>
+      <label>Next due odometer <input id="next-due-odometer" type="number" min="0" step="any" placeholder="e.g. 35000 km"></label>
+      <label>Service interval km <input id="interval-km" type="number" min="0" step="any" placeholder="e.g. 10000 km"></label>
+      <label>Service interval days <input id="interval-days" type="number" min="0" placeholder="e.g. 30 days"></label>
       <label>Condition <select id="condition"><option>unknown</option><option>ok</option><option>due</option><option>damaged</option><option>needs_repair</option><option>failed</option><option>inspection_failed</option><option>inspection_required</option></select></label>
       <label>Inspection required <input id="inspection-required" type="checkbox"></label>
       <label>Safety critical <input id="safety-critical" type="checkbox"></label>
       <label>Priority <select id="priority"><option>routine</option><option>critical</option><option>safety_critical</option></select></label>
-      <label>Expected life km <input id="expected-life" type="number" min="0" step="any"></label>
+      <label>Expected life km <input id="expected-life" type="number" min="0" step="any" placeholder="e.g. 10000 km"></label>
       <button type="submit">Register component</button>
     </form>
   </div>
@@ -66,26 +66,26 @@
   <h2>Service + Inspection</h2>
   <p class="sub">Record inspections, repairs, replacements, rotations, calibrations.</p>
   <form id="service-form">
-    <label>Vehicle ID <input id="service-vehicle-id" required></label>
-    <label>Component ID <input id="service-component-id"></label>
+    <label>Vehicle ID <input id="service-vehicle-id" required placeholder="e.g. vehicle-a6071bff-6d37-4624-b656-a30ec6f42882"></label>
+    <label>Component ID <input id="service-component-id" placeholder="e.g. component-bc706c10-93f0-45b6-ac2f-98b95303cad5"></label>
     <label>Service type <select id="service-type"><option>inspect</option><option>adjust</option><option>clean</option><option>repair</option><option>replace</option><option>rotate</option><option>calibrate</option><option>test</option><option>overhaul</option><option>service</option></select></label>
-    <label>Service name <input id="service-name"></label>
+    <label>Service name <input id="service-name" placeholder="e.g. Brake inspection"></label>
     <label>Performed on (date) <input id="performed-at" placeholder="e.g. 2026-12-17 or 2026-12-17T08:00:00Z"></label>
-    <label>Odometer <input id="service-odometer" type="number" min="0" step="any"></label>
-    <label>Engine hours <input id="engine-hours" type="number" min="0" step="any"></label>
-    <label>Mechanic <input id="mechanic" value="mechanic-test"></label>
-    <label>Vendor <input id="vendor"></label>
-    <label>Condition before <input id="condition-before"></label>
-    <label>Condition after <input id="condition-after"></label>
-    <label>Measured value <input id="measured-value" type="number" step="any"></label>
-    <label>Parts JSON <textarea id="parts-json">[]</textarea></label>
-    <label>Parts cost minor <input id="parts-cost" type="number" min="0"></label>
-    <label>Labor cost minor <input id="labor-cost" type="number" min="0"></label>
-    <label>Total cost minor <input id="total-cost" type="number" min="0"></label>
-    <label>Evidence IDs comma separated <input id="service-evidence"></label>
+    <label>Odometer <input id="service-odometer" type="number" min="0" step="any" placeholder="e.g. 35120 km"></label>
+    <label>Engine hours <input id="engine-hours" type="number" min="0" step="any" placeholder="e.g. 1240.5 hours"></label>
+    <label>Mechanic <input id="mechanic" value="mechanic-test" placeholder="e.g. mechanic-test"></label>
+    <label>Vendor <input id="vendor" placeholder="e.g. Hino Cubao"></label>
+    <label>Condition before <input id="condition-before" placeholder="e.g. worn"></label>
+    <label>Condition after <input id="condition-after" placeholder="e.g. replaced"></label>
+    <label>Measured value <input id="measured-value" type="number" step="any" placeholder="e.g. 3.5"></label>
+    <label>Parts JSON <textarea id="parts-json" placeholder="[{&quot;name&quot;:&quot;Brake pad&quot;,&quot;qty&quot;:1}]">[]</textarea></label>
+    <label>Parts cost minor <input id="parts-cost" type="number" min="0" placeholder="e.g. 120000 (minor units)"></label>
+    <label>Labor cost minor <input id="labor-cost" type="number" min="0" placeholder="e.g. 50000 (minor units)"></label>
+    <label>Total cost minor <input id="total-cost" type="number" min="0" placeholder="e.g. 170000 (minor units)"></label>
+    <label>Evidence IDs comma separated <input id="service-evidence" placeholder="e.g. EV-001, EV-002"></label>
     <label>Verified <input id="service-verified" type="checkbox"></label>
     <label>Next due on (date) <input id="service-next-due-at" placeholder="e.g. 2027-01-16"></label>
-    <label>Next due odometer <input id="service-next-due-odometer" type="number" min="0" step="any"></label>
+    <label>Next due odometer <input id="service-next-due-odometer" type="number" min="0" step="any" placeholder="e.g. 45000 km"></label>
     <button type="submit">Record service</button>
   </form>
   <div id="service-output" class="result"></div>
@@ -97,7 +97,7 @@
   <div class="toolbar">
     <button id="load-roster" type="button">Load all components + due + safety</button>
     <button id="load-component-history" type="button">Load component history</button>
-    <label>Component ID <input id="history-component-id" placeholder="optional"></label>
+    <label>Component ID <input id="history-component-id" placeholder="e.g. component-bc706c10-93f0-45b6-ac2f-98b95303cad5"></label>
   </div>
   <div id="roster-output" class="result"></div>
 </section>
@@ -107,20 +107,20 @@
   <p class="sub">Create, approve, schedule, start, complete, defer, or cancel work orders.</p>
   <div class="form-group">
     <form id="work-order-form">
-      <label>Vehicle ID <input id="work-vehicle-id" required></label>
-      <label>Component ID <input id="work-component-id"></label>
-      <label>Title <input id="work-title" required></label>
+      <label>Vehicle ID <input id="work-vehicle-id" required placeholder="e.g. vehicle-a6071bff-6d37-4624-b656-a30ec6f42882"></label>
+      <label>Component ID <input id="work-component-id" placeholder="e.g. component-bc706c10-93f0-45b6-ac2f-98b95303cad5"></label>
+      <label>Title <input id="work-title" required placeholder="e.g. Replace front brake pads"></label>
       <label>Type <select id="work-type"><option>inspect</option><option>repair</option><option>replace</option><option>service</option><option>rotate</option></select></label>
       <label>Priority <select id="work-priority"><option>routine</option><option>critical</option><option>safety_critical</option></select></label>
       <label>Safety critical <input id="work-safety" type="checkbox"></label>
-      <label>Estimated cost minor <input id="work-estimated" type="number" min="0"></label>
-      <label>Assigned to <input id="work-assigned"></label>
-      <label>Vendor <input id="work-vendor"></label>
+      <label>Estimated cost minor <input id="work-estimated" type="number" min="0" placeholder="e.g. 250000 (minor units)"></label>
+      <label>Assigned to <input id="work-assigned" placeholder="e.g. mechanic-001"></label>
+      <label>Vendor <input id="work-vendor" placeholder="e.g. Hino Cubao"></label>
       <button type="submit">Create work order</button>
     </form>
   </div>
   <div class="toolbar">
-    <label>Work order ID <input id="work-order-id"></label>
+    <label>Work order ID <input id="work-order-id" placeholder="e.g. work-order-1234abcd"></label>
     <button id="approve-work" type="button">Approve</button>
     <button id="schedule-work" type="button">Schedule</button>
     <button id="start-work" type="button">Start</button>
@@ -135,13 +135,13 @@
   <h2>Fuel + Odometer</h2>
   <p class="sub">Record fuel purchases, odometer readings, and consumption.</p>
   <form id="fuel-form">
-    <label>Vehicle ID <input id="fuel-vehicle-id" required></label>
-    <label>Quantity <input id="fuel-quantity" type="number" min="0" step="any"></label>
-    <label>Total minor <input id="fuel-total" type="number" min="0"></label>
-    <label>Odometer <input id="fuel-odometer" type="number" min="0" step="any"></label>
-    <label>Vendor <input id="fuel-vendor"></label>
-    <label>Receipt <input id="fuel-receipt"></label>
-    <label>Source document <input id="fuel-source-document"></label>
+    <label>Vehicle ID <input id="fuel-vehicle-id" required placeholder="e.g. vehicle-a6071bff-6d37-4624-b656-a30ec6f42882"></label>
+    <label>Quantity <input id="fuel-quantity" type="number" min="0" step="any" placeholder="e.g. 45.5 litres"></label>
+    <label>Total minor <input id="fuel-total" type="number" min="0" placeholder="e.g. 275000 (minor units)"></label>
+    <label>Odometer <input id="fuel-odometer" type="number" min="0" step="any" placeholder="e.g. 35120 km"></label>
+    <label>Vendor <input id="fuel-vendor" placeholder="e.g. Petron Cubao"></label>
+    <label>Receipt <input id="fuel-receipt" placeholder="e.g. RCPT-0001"></label>
+    <label>Source document <input id="fuel-source-document" placeholder="e.g. OR-2026-001"></label>
     <label>Verified <input id="fuel-verified" type="checkbox"></label>
     <button type="submit">Record fuel purchase</button>
   </form>
@@ -152,22 +152,22 @@
   <h2>Invoice + Receipt + Accounting</h2>
   <p class="sub">Record vendor invoices, run duplicate/variance checks, verify, post to accounting ledger.</p>
   <form id="invoice-form">
-    <label>Vendor <input id="invoice-vendor" required></label>
-    <label>Invoice number <input id="invoice-number" required></label>
-    <label>Invoice date <input id="invoice-date" required placeholder="2026-12-08"></label>
-    <label>Amount minor <input id="invoice-amount" type="number" min="0" required></label>
-    <label>Tax minor <input id="invoice-tax" type="number" min="0" value="0"></label>
-    <label>Discount minor <input id="invoice-discount" type="number" min="0" value="0"></label>
-    <label>Total minor <input id="invoice-total" type="number" min="0" required></label>
-    <label>Vehicle ID <input id="invoice-vehicle"></label>
-    <label>Component ID <input id="invoice-component"></label>
-    <label>Work order ID <input id="invoice-work-order"></label>
-    <label>Receipt reference <input id="invoice-receipt"></label>
-    <label>Source document <input id="invoice-source"></label>
+    <label>Vendor <input id="invoice-vendor" required placeholder="e.g. Hino Cubao"></label>
+    <label>Invoice number <input id="invoice-number" required placeholder="e.g. INV-2026-0001"></label>
+    <label>Invoice date <input id="invoice-date" required placeholder="e.g. 2026-12-08"></label>
+    <label>Amount minor <input id="invoice-amount" type="number" min="0" required placeholder="e.g. 120000 (minor units)"></label>
+    <label>Tax minor <input id="invoice-tax" type="number" min="0" value="0" placeholder="e.g. 0"></label>
+    <label>Discount minor <input id="invoice-discount" type="number" min="0" value="0" placeholder="e.g. 0"></label>
+    <label>Total minor <input id="invoice-total" type="number" min="0" required placeholder="e.g. 120000 (minor units)"></label>
+    <label>Vehicle ID <input id="invoice-vehicle" placeholder="e.g. vehicle-a6071bff-6d37-4624-b656-a30ec6f42882"></label>
+    <label>Component ID <input id="invoice-component" placeholder="e.g. component-bc706c10-93f0-45b6-ac2f-98b95303cad5"></label>
+    <label>Work order ID <input id="invoice-work-order" placeholder="e.g. work-order-1234abcd"></label>
+    <label>Receipt reference <input id="invoice-receipt" placeholder="e.g. RCPT-0001"></label>
+    <label>Source document <input id="invoice-source" placeholder="e.g. OR-2026-001"></label>
     <button type="submit">Record invoice; run checks</button>
   </form>
   <div class="toolbar">
-    <label>Invoice ID <input id="invoice-id"></label>
+    <label>Invoice ID <input id="invoice-id" placeholder="e.g. invoice-1234abcd"></label>
     <button id="verify-invoice" type="button">Verify + approve + reconcile</button>
     <button id="post-invoice" type="button">Post verified invoice to ledger</button>
   </div>
@@ -184,7 +184,7 @@
 <section id="tab-ai" class="tab-panel">
   <h2>Assistive AI Reports</h2>
   <p class="sub">AI drafts maintenance/financial reports. Drafts only — human review required.</p>
-  <label>Vehicle ID for scope <input id="ai-vehicle-id"></label>
+  <label>Vehicle ID for scope <input id="ai-vehicle-id" placeholder="e.g. vehicle-a6071bff-6d37-4624-b656-a30ec6f42882 (blank = all buses)"></label>
   <div class="toolbar">
     <button id="ai-maintenance" type="button">Draft maintenance + financial + service report</button>
     <button id="ai-fleet" type="button">Draft fleet efficiency + cost + revenue report</button>
@@ -196,21 +196,21 @@
   <h2>Maintenance Plan</h2>
   <p class="sub">Register or update a vehicle's maintenance plan (odometer, intervals, last service).</p>
   <form id="maintenance-plan-form">
-    <label>Vehicle ID <input id="plan-vehicle-id" required></label>
+    <label>Vehicle ID <input id="plan-vehicle-id" required placeholder="e.g. vehicle-a6071bff-6d37-4624-b656-a30ec6f42882"></label>
     <label>Bus type <select id="plan-bus-type"><option>standard</option><option>minibus</option><option>coach</option><option>double_decker</option><option>electric</option><option>hybrid</option></select></label>
-    <label>Manufacturer <input id="plan-manufacturer"></label>
-    <label>Model <input id="plan-model"></label>
-    <label>Year <input id="plan-year" type="number" min="1900"></label>
-    <label>Current odometer km <input id="plan-current-odometer" type="number" min="0" step="any"></label>
-    <label>Current engine hours <input id="plan-current-engine-hours" type="number" min="0" step="any"></label>
-    <label>Last service at <input id="plan-last-service-at"></label>
-    <label>Last service odometer km <input id="plan-last-service-odometer" type="number" min="0" step="any"></label>
-    <label>Last service engine hours <input id="plan-last-service-engine-hours" type="number" min="0" step="any"></label>
-    <label>Oil change interval km <input id="plan-oil-change-interval-km" type="number" min="0" step="any"></label>
-    <label>Service interval km <input id="plan-service-interval-km" type="number" min="0" step="any"></label>
-    <label>Tire rotation interval km <input id="plan-tire-rotation-interval-km" type="number" min="0" step="any"></label>
-    <label>Brake inspection interval km <input id="plan-brake-inspection-interval-km" type="number" min="0" step="any"></label>
-    <label>Notes <input id="plan-notes"></label>
+    <label>Manufacturer <input id="plan-manufacturer" placeholder="e.g. Hino"></label>
+    <label>Model <input id="plan-model" placeholder="e.g. RK"></label>
+    <label>Year <input id="plan-year" type="number" min="1900" placeholder="e.g. 2024"></label>
+    <label>Current odometer km <input id="plan-current-odometer" type="number" min="0" step="any" placeholder="e.g. 35120 km"></label>
+    <label>Current engine hours <input id="plan-current-engine-hours" type="number" min="0" step="any" placeholder="e.g. 1240.5 hours"></label>
+    <label>Last service at <input id="plan-last-service-at" placeholder="e.g. 2026-12-01"></label>
+    <label>Last service odometer km <input id="plan-last-service-odometer" type="number" min="0" step="any" placeholder="e.g. 25000 km"></label>
+    <label>Last service engine hours <input id="plan-last-service-engine-hours" type="number" min="0" step="any" placeholder="e.g. 1200 hours"></label>
+    <label>Oil change interval km <input id="plan-oil-change-interval-km" type="number" min="0" step="any" placeholder="e.g. 10000 km"></label>
+    <label>Service interval km <input id="plan-service-interval-km" type="number" min="0" step="any" placeholder="e.g. 20000 km"></label>
+    <label>Tire rotation interval km <input id="plan-tire-rotation-interval-km" type="number" min="0" step="any" placeholder="e.g. 10000 km"></label>
+    <label>Brake inspection interval km <input id="plan-brake-inspection-interval-km" type="number" min="0" step="any" placeholder="e.g. 15000 km"></label>
+    <label>Notes <input id="plan-notes" placeholder="e.g. Provincial route – city + highway"></label>
     <button type="submit">Register / update maintenance plan</button>
   </form>
   <div id="maintenance-plan-output" class="result"></div>
@@ -220,7 +220,7 @@
   <h2>Service Reminders</h2>
   <p class="sub">View and manage service reminders across the fleet or for one vehicle.</p>
   <div class="toolbar">
-    <label>Vehicle ID <input id="reminder-vehicle-id" placeholder="optional"></label>
+    <label>Vehicle ID <input id="reminder-vehicle-id" placeholder="e.g. vehicle-a6071bff-6d37-4624-b656-a30ec6f42882 (blank = all buses)"></label>
     <label>Status <select id="reminder-status"><option value="">all</option><option>pending</option><option>acknowledged</option><option>completed</option><option>overdue</option><option>cancelled</option></select></label>
     <label>Type <select id="reminder-type"><option value="">all</option><option>oil_change</option><option>service</option><option>tire_rotation</option><option>brake_inspection</option><option>full_inspection</option></select></label>
     <button id="load-reminders" type="button">Load reminders</button>

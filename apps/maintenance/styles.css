@@ -96,3 +96,4 @@ ul{padding-left:1.25rem;margin:.5rem 0}
   .tab-btn{white-space:nowrap}
   form{grid-template-columns:1fr}
 }
+input::placeholder,textarea::placeholder{color:#98a2b3;opacity:1}
