@@ -1,7 +1,25 @@
 const API = '';
 let currentRole = 'mechanic';
 const headers = () => ({ 'Content-Type': 'application/json', 'X-Role': currentRole, 'X-Actor': currentRole + '-test' });
-async function api(path, options = {}) { const response = await fetch(API + path, { ...options, headers: { ...headers(), ...(options.headers || {}) } }); const body = await response.json().catch(() => ({})); if (!response.ok) throw new Error(typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail || body)); return body; }
+async function api(path, options = {}) {
+  const response = await fetch(API + path, { ...options, headers: { ...headers(), ...(options.headers || {}) } });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    let message;
+    if (typeof body.detail === 'string') {
+      message = body.detail;
+    } else if (Array.isArray(body.detail)) {
+      message = body.detail.map(d => {
+        const field = Array.isArray(d.loc) && d.loc.length ? d.loc[d.loc.length - 1] + ': ' : '';
+        return field + String(d.msg || JSON.stringify(d)).replace(/^Value error, /, '');
+      }).join('; ');
+    } else {
+      message = JSON.stringify(body.detail || body);
+    }
+    throw new Error(message);
+  }
+  return body;
+}
 function escapeHtml(value) { return String(value == null ? '' : value).replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c])); }
 
 const NOT_RECORDED = 'Not recorded';
@@ -181,7 +199,7 @@ document.getElementById('refresh-dashboard').addEventListener('click', async () 
 document.getElementById('load-vehicles').addEventListener('click', async () => { try { output('vehicles-output', await api('/v1/vehicles')); } catch (e) { showError('vehicles-output', e); } });
 
 // ---------- Components ----------
-document.getElementById('component-form').addEventListener('submit', async e => { e.preventDefault(); try { const result = await api('/v1/maintenance/components', { method: 'POST', body: JSON.stringify({ vehicle_id: document.getElementById('vehicle-id').value, component_type: document.getElementById('component-type').value, name: str('component-name'), position: str('position'), serial_number: str('serial'), installed_at: str('installed-at'), installation_odometer: num('installation-odometer'), next_due_at: str('next-due-at'), next_due_odometer: num('next-due-odometer'), service_interval_km: num('interval-km'), service_interval_days: num('interval-days'), condition_status: document.getElementById('condition').value, inspection_required: document.getElementById('inspection-required').checked, safety_critical: document.getElementById('safety-critical').checked, priority: document.getElementById('priority').value, policy_source: str('policy-source') || 'operator', policy_version: str('policy-version'), expected_life_km: num('expected-life') }) }); output('service-output', result); document.getElementById('history-component-id').value = result.component_id; document.getElementById('service-component-id').value = result.component_id; document.getElementById('work-component-id').value = result.component_id; } catch (e) { showError('service-output', e); } });
+document.getElementById('component-form').addEventListener('submit', async e => { e.preventDefault(); try { const result = await api('/v1/maintenance/components', { method: 'POST', body: JSON.stringify({ vehicle_id: document.getElementById('vehicle-id').value.trim(), component_type: document.getElementById('component-type').value, name: str('component-name'), position: str('position'), serial_number: str('serial'), installed_at: str('installed-at'), installation_odometer: num('installation-odometer'), next_due_at: str('next-due-at'), next_due_odometer: num('next-due-odometer'), service_interval_km: num('interval-km'), service_interval_days: num('interval-days'), condition_status: document.getElementById('condition').value, inspection_required: document.getElementById('inspection-required').checked, safety_critical: document.getElementById('safety-critical').checked, priority: document.getElementById('priority').value, policy_source: str('policy-source') || 'operator', policy_version: str('policy-version'), expected_life_km: num('expected-life') }) }); output('component-output', result); document.getElementById('history-component-id').value = result.component_id; document.getElementById('service-component-id').value = result.component_id; document.getElementById('work-component-id').value = result.component_id; } catch (e) { showError('component-output', e); } });
 
 // ---------- Service events ----------
 document.getElementById('service-form').addEventListener('submit', async e => {

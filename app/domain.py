@@ -798,16 +798,20 @@ def service_due(
         if not current_date:
             unknowns.append("current_date")
         else:
-            days_remaining = (parse_timestamp(next_due_at).date() - parse_timestamp(current_date).date()).days
-            if days_remaining < 0:
-                overdue_reasons.append("calendar_interval")
-                evidence.append("calendar")
-            elif days_remaining == 0 or days_remaining <= lead_days:
-                due_reasons.append("calendar_interval")
-                evidence.append("calendar")
-            elif days_remaining <= lead_days + 7:
-                due_soon_reasons.append("calendar_interval")
-                evidence.append("calendar")
+            try:
+                days_remaining = (parse_timestamp(next_due_at).date() - parse_timestamp(current_date).date()).days
+            except (TypeError, ValueError):
+                unknowns.append("next_due_at_invalid")
+            if days_remaining is not None:
+                if days_remaining < 0:
+                    overdue_reasons.append("calendar_interval")
+                    evidence.append("calendar")
+                elif days_remaining == 0 or days_remaining <= lead_days:
+                    due_reasons.append("calendar_interval")
+                    evidence.append("calendar")
+                elif days_remaining <= lead_days + 7:
+                    due_soon_reasons.append("calendar_interval")
+                    evidence.append("calendar")
     else:
         unknowns.append("calendar_interval_not_configured")
 

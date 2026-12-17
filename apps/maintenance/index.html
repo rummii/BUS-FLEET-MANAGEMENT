@@ -42,9 +42,9 @@
       <label>Name <input id="component-name"></label>
       <label>Position <input id="position" placeholder="e.g. wheel_FL"></label>
       <label>Serial <input id="serial"></label>
-      <label>Installed at <input id="installed-at"></label>
+      <label>Installed on (date) <input id="installed-at" placeholder="e.g. 2026-12-17"></label>
       <label>Installation odometer <input id="installation-odometer" type="number" min="0" step="any"></label>
-      <label>Next due at <input id="next-due-at"></label>
+      <label>Next due on (date) <input id="next-due-at" placeholder="e.g. 2027-01-16"></label>
       <label>Next due odometer <input id="next-due-odometer" type="number" min="0" step="any"></label>
       <label>Service interval km <input id="interval-km" type="number" min="0" step="any"></label>
       <label>Service interval days <input id="interval-days" type="number" min="0"></label>
@@ -56,6 +56,7 @@
       <button type="submit">Register component</button>
     </form>
   </div>
+  <div id="component-output" class="result"></div>
   <p class="sub">Existing vehicles</p>
   <button id="load-vehicles" type="button">Load fleet</button>
   <div id="vehicles-output" class="result"></div>
@@ -69,7 +70,7 @@
     <label>Component ID <input id="service-component-id"></label>
     <label>Service type <select id="service-type"><option>inspect</option><option>adjust</option><option>clean</option><option>repair</option><option>replace</option><option>rotate</option><option>calibrate</option><option>test</option><option>overhaul</option><option>service</option></select></label>
     <label>Service name <input id="service-name"></label>
-    <label>Performed at <input id="performed-at"></label>
+    <label>Performed on (date) <input id="performed-at" placeholder="e.g. 2026-12-17 or 2026-12-17T08:00:00Z"></label>
     <label>Odometer <input id="service-odometer" type="number" min="0" step="any"></label>
     <label>Engine hours <input id="engine-hours" type="number" min="0" step="any"></label>
     <label>Mechanic <input id="mechanic" value="mechanic-test"></label>
@@ -83,7 +84,7 @@
     <label>Total cost minor <input id="total-cost" type="number" min="0"></label>
     <label>Evidence IDs comma separated <input id="service-evidence"></label>
     <label>Verified <input id="service-verified" type="checkbox"></label>
-    <label>Next due at <input id="service-next-due-at"></label>
+    <label>Next due on (date) <input id="service-next-due-at" placeholder="e.g. 2027-01-16"></label>
     <label>Next due odometer <input id="service-next-due-odometer" type="number" min="0" step="any"></label>
     <button type="submit">Record service</button>
   </form>
@@ -95,7 +96,7 @@
   <p class="sub">View all components, due items, safety items, and conditional predictions.</p>
   <div class="toolbar">
     <button id="load-roster" type="button">Load all components + due + safety</button>
-    <button id="load-component-history" type="button">Load component history</label>
+    <button id="load-component-history" type="button">Load component history</button>
     <label>Component ID <input id="history-component-id" placeholder="optional"></label>
   </div>
   <div id="roster-output" class="result"></div>

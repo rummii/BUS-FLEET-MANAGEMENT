@@ -153,6 +153,7 @@ UNKNOWN_LABELS = {
     "obtain_verified_condition_and_service_history": "obtain verified condition and service history",
     "continue_monitoring": "continue monitoring",
     "calendar_interval_not_configured": "calendar interval not configured",
+    "next_due_at_invalid": "next due date not in a readable date format",
     "hours_interval_not_configured": "engine-hours interval not configured",
     "km_interval_not_configured": "kilometre interval not configured",
     "next_due_odometer_or_last_service_odometer": "next-due or last-service odometer",

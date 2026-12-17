@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
-from .domain import COMPONENT_TYPES, STOPOVER_TYPES
+from .domain import COMPONENT_TYPES, STOPOVER_TYPES, parse_timestamp
 from .store import (
     ASSIGNMENT_TYPES,
     AVAILABILITY_STATUSES,
@@ -25,6 +25,21 @@ from .store import (
     STAFF_ROLES,
     STAFF_STATUSES,
 )
+
+
+def _validated_timestamp(value: str | None, field_label: str) -> str | None:
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parse_timestamp(text)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"{field_label} must be a date or ISO timestamp, for example 2026-12-17 or 2026-12-17T08:00:00Z"
+        )
+    return text
 
 
 class VehicleIn(BaseModel):
@@ -337,6 +352,16 @@ class ComponentIn(BaseModel):
             raise ValueError("invalid component_type")
         return value
 
+    @field_validator("installed_at")
+    @classmethod
+    def valid_installed_at(cls, value: str | None) -> str | None:
+        return _validated_timestamp(value, "Installed on")
+
+    @field_validator("next_due_at")
+    @classmethod
+    def valid_component_next_due_at(cls, value: str | None) -> str | None:
+        return _validated_timestamp(value, "Next due on")
+
 
 class ServiceIn(BaseModel):
     vehicle_id: str
@@ -366,6 +391,16 @@ class ServiceIn(BaseModel):
     next_due_engine_hours: float | None = Field(default=None, ge=0)
     condition_status: str | None = None
     inspection_required: bool | None = None
+
+    @field_validator("performed_at")
+    @classmethod
+    def valid_performed_at(cls, value: str | None) -> str | None:
+        return _validated_timestamp(value, "Performed at")
+
+    @field_validator("next_due_at")
+    @classmethod
+    def valid_service_next_due_at(cls, value: str | None) -> str | None:
+        return _validated_timestamp(value, "Next due on")
 
 
 class WorkOrderIn(BaseModel):
