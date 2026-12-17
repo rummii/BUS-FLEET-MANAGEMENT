@@ -194,8 +194,59 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
   });
 });
 
+// ---------- Compact dashboard formatters ----------
+
+function compactWorkOrders(orders) {
+  if (!Array.isArray(orders) || !orders.length) return { sections: [] };
+  return {
+    sections: orders.map(wo => ({
+      title: wo.title || 'Not recorded',
+      status: wo.safety_critical ? 'critical' : (wo.status === 'completed' ? 'ok' : 'warning'),
+      items: [
+        { label: 'Work order', value: wo.work_order_id || 'Not recorded' },
+        { label: 'Status', value: humaniseText(wo.status || 'Not recorded') },
+        { label: 'Vehicle', value: wo.vehicle_id || 'Not recorded' },
+        { label: 'Component', value: wo.component_id || 'Not recorded' },
+        { label: 'Type', value: humaniseText(wo.service_type || 'Not recorded') },
+        { label: 'Priority', value: humaniseText(wo.priority || 'Not recorded') },
+        { label: 'Safety critical', value: wo.safety_critical ? 'Yes' : 'No' },
+        { label: 'Assigned to', value: wo.assigned_to || 'Not recorded' },
+        { label: 'Vendor', value: wo.vendor || 'Not recorded' },
+        { label: 'Estimated cost', value: wo.estimated_cost_minor == null ? 'Not recorded' : wo.estimated_cost_minor + ' minor units' },
+        { label: 'Actual cost', value: wo.actual_cost_minor == null ? 'Not recorded' : wo.actual_cost_minor + ' minor units' },
+        { label: 'Created by', value: wo.created_by || 'Not recorded' },
+        { label: 'Approved by', value: wo.approved_by || 'Not recorded' },
+        { label: 'Created at', value: wo.created_at || 'Not recorded' },
+      ]
+    }))
+  };
+}
+
+function compactInvoices(invoices) {
+  if (!Array.isArray(invoices) || !invoices.length) return { sections: [] };
+  return {
+    sections: invoices.map(inv => ({
+      title: inv.invoice_number || 'Not recorded',
+      status: inv.verified ? 'ok' : 'warning',
+      items: [
+        { label: 'Invoice', value: inv.invoice_id || 'Not recorded' },
+        { label: 'Vendor', value: inv.vendor || 'Not recorded' },
+        { label: 'Date', value: inv.invoice_date || 'Not recorded' },
+        { label: 'Amount', value: inv.amount_minor == null ? 'Not recorded' : inv.amount_minor + ' minor units' },
+        { label: 'Total', value: inv.total_minor == null ? 'Not recorded' : inv.total_minor + ' minor units' },
+        { label: 'Currency', value: inv.currency || 'Not recorded' },
+        { label: 'Vehicle', value: inv.vehicle_id || 'Not recorded' },
+        { label: 'Work order', value: inv.work_order_id || 'Not recorded' },
+        { label: 'Verified', value: inv.verified ? 'Yes' : 'No' },
+        { label: 'Payment status', value: humaniseText(inv.payment_status || 'Not recorded') },
+        { label: 'Created by', value: inv.created_by || 'Not recorded' },
+      ]
+    }))
+  };
+}
+
 // ---------- Dashboard ----------
-document.getElementById('refresh-dashboard').addEventListener('click', async () => { try { output('dashboard-output', { efficiency: await api('/v1/efficiency/reports'), exceptions: await api('/v1/maintenance/exceptions'), reconciliation: await api('/v1/financial-controls'), work_orders: await api('/v1/maintenance/work-orders?limit=10'), invoices: await api('/v1/maintenance/invoices?limit=10') }); } catch (e) { showError('dashboard-output', e); } });
+document.getElementById('refresh-dashboard').addEventListener('click', async () => { try { const [efficiency, exceptions, reconciliation, workOrders, invoices] = await Promise.all([api('/v1/efficiency/reports'), api('/v1/maintenance/exceptions'), api('/v1/financial-controls'), api('/v1/maintenance/work-orders?limit=10'), api('/v1/maintenance/invoices?limit=10')]); output('dashboard-output', { efficiency: efficiency, exceptions: exceptions, reconciliation: reconciliation, work_orders: compactWorkOrders(workOrders), invoices: compactInvoices(invoices) }); } catch (e) { showError('dashboard-output', e); } });
 document.getElementById('load-vehicles').addEventListener('click', async () => { try { output('vehicles-output', await api('/v1/vehicles')); } catch (e) { showError('vehicles-output', e); } });
 
 // ---------- Components ----------
