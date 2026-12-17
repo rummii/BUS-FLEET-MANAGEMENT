@@ -138,6 +138,28 @@ UNKNOWN_LABELS = {
     "revenue_not_independently_verified": "revenue not independently verified",
     "invalid_revenue_minor": "invalid cash revenue",
     "verified_not_posted_or_reconciled": "verified invoice not yet posted or reconciled",
+    "inspection_required": "inspection required",
+    "condition_requires_inspection": "condition requires inspection",
+    "condition_threshold": "condition threshold reached",
+    "km_interval": "kilometre interval",
+    "hours_interval": "engine-hours interval",
+    "calendar_interval": "calendar interval",
+    "operator_or_mechanic_flag": "operator or mechanic flag",
+    "condition_status": "condition status",
+    "condition_measurement": "condition measurement",
+    "engine_hours": "engine hours",
+    "calendar": "calendar date",
+    "schedule_qualified_inspection_or_service": "schedule qualified inspection or service",
+    "obtain_verified_condition_and_service_history": "obtain verified condition and service history",
+    "continue_monitoring": "continue monitoring",
+    "calendar_interval_not_configured": "calendar interval not configured",
+    "hours_interval_not_configured": "engine-hours interval not configured",
+    "km_interval_not_configured": "kilometre interval not configured",
+    "next_due_odometer_or_last_service_odometer": "next-due or last-service odometer",
+    "current_odometer": "current odometer",
+    "current_engine_hours": "current engine hours",
+    "current_date": "current date",
+    "condition_value_or_threshold_invalid": "condition value or threshold invalid",
 }
 
 
@@ -993,6 +1015,277 @@ def build_fleet_efficiency_report(
             "Unknown is not zero: a blank value means the measurement was not recorded.",
         ],
         "raw": fleet_data,
+    }
+
+
+# ============================================================================
+# Maintenance exceptions report (human-readable)
+# ============================================================================
+
+MAINTENANCE_COMPONENT_LABELS = {
+    "tire": "Tire",
+    "brake_pad": "Brake pad",
+    "brake_rotor": "Brake rotor",
+    "brake_disc": "Brake disc",
+    "brake_caliper": "Brake caliper",
+    "brake_fluid": "Brake fluid",
+    "engine": "Engine",
+    "oil": "Oil",
+    "oil_filter": "Oil filter",
+    "air_filter": "Air filter",
+    "fuel_filter": "Fuel filter",
+    "transmission": "Transmission",
+    "clutch": "Clutch",
+    "suspension": "Suspension",
+    "steering": "Steering",
+    "battery": "Battery",
+    "belt": "Belt",
+    "hose": "Hose",
+    "wheel_alignment": "Wheel alignment",
+    "inspection": "Inspection",
+    "other": "Other",
+}
+
+MAINTENANCE_DUE_STATUS_LABELS = {
+    "overdue": "Overdue",
+    "overdue_safety_check": "Overdue — safety check required",
+    "due": "Due now",
+    "due_soon": "Due soon",
+    "inspection_required": "Inspection required",
+    "ok": "OK",
+    "unknown": "Not recorded",
+}
+
+MAINTENANCE_PRIORITY_LABELS = {
+    "routine": "Routine",
+    "critical": "Critical",
+    "safety_critical": "Safety critical",
+}
+
+
+def _sentence_label(text: str) -> str:
+    return text[:1].upper() + text[1:] if text else text
+
+
+def _remaining_display(value: float | None, unit: str, *, decimals: int = 1) -> tuple[str, str]:
+    if value is None:
+        return NOT_RECORDED, STATUS_UNKNOWN
+    amount = float(value)
+    if amount < 0:
+        return f"Overdue by {abs(amount):,.{decimals}f} {unit}", STATUS_CRITICAL
+    if amount == 0:
+        return "Due now", STATUS_CRITICAL
+    return f"{amount:,.{decimals}f} {unit} remaining", STATUS_WARNING
+
+
+def _maintenance_attention_section(item: dict[str, Any], index: int) -> dict[str, Any]:
+    due_status = str(item.get("due_status") or "unknown")
+    due_label = MAINTENANCE_DUE_STATUS_LABELS.get(
+        due_status, _sentence_label(humanise_unknown(due_status))
+    )
+    priority = str(item.get("priority") or "routine")
+    priority_label = MAINTENANCE_PRIORITY_LABELS.get(
+        priority, _sentence_label(humanise_unknown(priority))
+    )
+    safety_critical = bool(item.get("safety_critical"))
+    status_tone = (
+        STATUS_CRITICAL
+        if due_status in {"overdue", "overdue_safety_check"} or (safety_critical and due_status != "ok")
+        else STATUS_WARNING
+    )
+    due_reasons = list(item.get("due_reasons") or [])
+    overdue_reasons = list(item.get("overdue_reasons") or [])
+    due_soon_reasons = list(item.get("due_soon_reasons") or [])
+    unknowns = list(item.get("unknowns") or [])
+    evidence = list(item.get("evidence") or [])
+    component_type = str(item.get("component_type") or "")
+    component_label = MAINTENANCE_COMPONENT_LABELS.get(
+        component_type, _sentence_label(humanise_unknown(component_type))
+    )
+    action_token = str(item.get("recommended_action") or "")
+    action_label = _sentence_label(humanise_unknown(action_token)) if action_token else NOT_RECORDED
+    confidence = item.get("confidence")
+
+    service_name = item.get("service_name") or component_label or f"Component {index}"
+    km_display, km_status = _remaining_display(item.get("km_remaining"), "km")
+    hours_display, hours_status = _remaining_display(item.get("hours_remaining"), "hours")
+    days_value = item.get("days_remaining")
+    if days_value is None:
+        days_display, days_status = NOT_RECORDED, STATUS_UNKNOWN
+    else:
+        days_display, days_status = _remaining_display(days_value, "days", decimals=0)
+
+    def reason_display(tokens: list[str]) -> str:
+        text = humanise_list(tokens)
+        return _sentence_label(text) if text else "None recorded"
+
+    return {
+        "id": f"maintenance_{item.get('component_id') or index}",
+        "title": f"{service_name} — {item.get('vehicle_id') or NOT_RECORDED}",
+        "items": [
+            _item("Component", component_type, component_label),
+            _item("Vehicle", item.get("vehicle_id"), item.get("vehicle_id") or NOT_RECORDED),
+            _item("Due status", due_status, due_label, status=status_tone,
+                  hint="Conditional reminder only — not a mechanical certification."),
+            _item("Priority", priority, priority_label,
+                  status=STATUS_WARNING if priority in {"critical", "safety_critical"} else STATUS_OK),
+            _item("Safety critical", safety_critical, _yes_no(safety_critical),
+                  status=STATUS_WARNING if safety_critical else STATUS_OK),
+            _item("Due now because", humanise_tokens(due_reasons), reason_display(due_reasons),
+                  status=STATUS_WARNING if due_reasons else STATUS_OK),
+            _item("Overdue because", humanise_tokens(overdue_reasons), reason_display(overdue_reasons),
+                  status=STATUS_CRITICAL if overdue_reasons else STATUS_OK),
+            _item("Due soon because", humanise_tokens(due_soon_reasons), reason_display(due_soon_reasons),
+                  status=STATUS_WARNING if due_soon_reasons else STATUS_OK),
+            _item("Distance remaining", item.get("km_remaining"), km_display, status=km_status),
+            _item("Engine hours remaining", item.get("hours_remaining"), hours_display, status=hours_status),
+            _item("Days remaining", days_value, days_display, status=days_status),
+            _item("Recommended action", action_token, action_label,
+                  status=STATUS_WARNING if due_status not in {"ok", "unknown"} else STATUS_UNKNOWN,
+                  hint="Action requires qualified inspection and mechanic approval."),
+            _item("Evidence", humanise_tokens(evidence),
+                  _sentence_label(humanise_list(evidence)) if evidence else "None recorded",
+                  status=STATUS_OK),
+            _item("Unknown fields", humanise_tokens(unknowns),
+                  _sentence_label(humanise_list(unknowns)) if unknowns else "None recorded",
+                  status=STATUS_UNKNOWN if unknowns else STATUS_OK,
+                  hint="Unknown is not zero: a blank item means the measurement was not recorded."),
+            _item("Confidence", confidence, format_percent(confidence),
+                  status=STATUS_UNKNOWN if not confidence else STATUS_OK,
+                  hint="Confidence in the reminder basis, not proof of component condition."),
+            _item("Component ID", item.get("component_id"), item.get("component_id") or NOT_RECORDED),
+        ],
+    }
+
+
+def build_maintenance_exceptions_report(
+    data: dict[str, Any],
+    *,
+    currency: str = "PHP",
+) -> dict[str, Any]:
+    """Human-readable shaping of maintenance attention + reconciliation exceptions."""
+    findings: list[dict[str, Any]] = []
+
+    def finding(severity: str, code: str, message: str) -> None:
+        findings.append({"severity": severity, "code": code, "message": message})
+
+    attention = list(data.get("maintenance_attention") or [])
+    reconciliation = data.get("reconciliation") or {}
+    human_review_required = bool(data.get("human_review_required"))
+    trial = reconciliation.get("trial_balance") or {}
+    invoice_issues = list(reconciliation.get("invoice_issues") or [])
+    trip_exception_count = reconciliation.get("trip_reconciliation_exception_count")
+    verified_fuel_count = reconciliation.get("verified_fuel_record_count")
+
+    unknowns_raw: set[str] = set()
+    safety_count = 0
+    for item in attention:
+        unknowns_raw.update(str(token) for token in (item.get("unknowns") or []))
+        if item.get("safety_critical"):
+            safety_count += 1
+        service_name = item.get("service_name") or humanise_unknown(item.get("component_type"))
+        due_status = str(item.get("due_status") or "unknown")
+        due_label = MAINTENANCE_DUE_STATUS_LABELS.get(
+            due_status, _sentence_label(humanise_unknown(due_status))
+        )
+        severity = (
+            SEVERITY_CRITICAL
+            if due_status in {"overdue", "overdue_safety_check"}
+            or (item.get("safety_critical") and due_status != "ok")
+            else SEVERITY_WARNING
+        )
+        message = f"{service_name} ({item.get('vehicle_id') or NOT_RECORDED}): {due_label.lower()}."
+        if item.get("safety_critical"):
+            message += " Safety-critical — qualified inspection and mechanic approval required."
+        finding(severity, f"maintenance_{due_status}", message)
+    unknowns_raw.update(str(token) for token in (reconciliation.get("unknowns") or []))
+
+    balanced = bool(trial.get("balanced"))
+    if not balanced:
+        finding(
+            SEVERITY_CRITICAL,
+            "unbalanced_ledger",
+            "Trial balance is not balanced: total debits do not equal total credits.",
+        )
+    if invoice_issues:
+        finding(
+            SEVERITY_WARNING,
+            "unverified_invoices",
+            f"{len(invoice_issues)} verified invoice(s) are not yet posted to the ledger.",
+        )
+    if trip_exception_count:
+        finding(
+            SEVERITY_WARNING,
+            "trip_exceptions",
+            f"{trip_exception_count} trip(s) are flagged for human review in reconciliation.",
+        )
+    if human_review_required:
+        finding(
+            SEVERITY_WARNING,
+            "human_review_required",
+            "Human review is required before exceptions are cleared.",
+        )
+    if not attention and not findings:
+        finding(SEVERITY_INFO, "clean", "No maintenance or reconciliation exceptions were recorded.")
+
+    sections: list[dict[str, Any]] = [
+        {
+            "id": "attention_summary",
+            "title": "Attention Summary",
+            "items": [
+                _item("Components requiring attention", len(attention), format_count(len(attention)),
+                      status=STATUS_WARNING if attention else STATUS_OK),
+                _item("Safety-critical items", safety_count, format_count(safety_count),
+                      status=STATUS_WARNING if safety_count else STATUS_OK),
+                _item("Human review required", human_review_required, _yes_no(human_review_required),
+                      status=STATUS_WARNING if human_review_required else STATUS_OK),
+            ],
+        }
+    ]
+
+    for index, item in enumerate(attention, start=1):
+        sections.append(_maintenance_attention_section(item, index))
+
+    sections.append(
+        {
+            "id": "financial_reconciliation",
+            "title": "Financial Reconciliation",
+            "items": [
+                _item("Trial balance", balanced, "Balanced" if balanced else "Not balanced",
+                      status=STATUS_OK if balanced else STATUS_CRITICAL),
+                _item("Total debits", trial.get("total_debit_minor"),
+                      format_money(trial.get("total_debit_minor"), currency),
+                      status=STATUS_OK if trial.get("total_debit_minor") is not None else STATUS_UNKNOWN),
+                _item("Total credits", trial.get("total_credit_minor"),
+                      format_money(trial.get("total_credit_minor"), currency),
+                      status=STATUS_OK if trial.get("total_credit_minor") is not None else STATUS_UNKNOWN),
+                _item("Unposted verified invoices", len(invoice_issues), format_count(len(invoice_issues)),
+                      status=STATUS_WARNING if invoice_issues else STATUS_OK),
+                _item("Trips requiring review", trip_exception_count, format_count(trip_exception_count),
+                      status=STATUS_WARNING if trip_exception_count else STATUS_OK),
+                _item("Verified fuel records awaiting review", verified_fuel_count,
+                      format_count(verified_fuel_count),
+                      status=STATUS_OK if verified_fuel_count == 0 else STATUS_WARNING,
+                      hint="Fuel records are not posted until reviewed."),
+                _item("Human review required", human_review_required, _yes_no(human_review_required),
+                      status=STATUS_WARNING if human_review_required else STATUS_OK),
+            ],
+        }
+    )
+
+    return {
+        "headline": f"Maintenance Exceptions — {len(attention)} item(s) need attention",
+        "sections": sections,
+        "findings": findings,
+        "unknowns": humanise_tokens(sorted(unknowns_raw)),
+        "mismatch_flags": [],
+        "currency": currency,
+        "notes": [
+            "Conditional reminders only: they do not certify mechanical condition, safety, or replacement.",
+            "Qualified inspection, verified evidence, and mechanic approval are required before acting.",
+            "Unknown is not zero: a blank value means the measurement was not recorded.",
+        ],
+        "raw": data,
     }
 
 

@@ -14,6 +14,7 @@ from .domain import detect_stopovers, utc_now
 from .reporting import (
     build_financial_controls_report,
     build_fleet_efficiency_report,
+    build_maintenance_exceptions_report,
     build_maintenance_reminder_report,
     build_maintenance_schedule_report,
     build_reconciliation_report,
@@ -1362,10 +1363,15 @@ def maintenance_correction(payload: dict[str, Any], request: Request) -> dict[st
 
 
 @app.get("/v1/maintenance/exceptions")
-def maintenance_exceptions() -> dict[str, Any]:
+def maintenance_exceptions(currency: str = "PHP") -> dict[str, Any]:
     roster_attention = [r for r in store.service_roster() if r["due_status"] in {"overdue", "overdue_safety_check", "due", "due_soon", "inspection_required"}]
     reconciliation = store.reconciliation()
-    return {"maintenance_attention": roster_attention, "reconciliation": reconciliation, "human_review_required": bool(roster_attention or reconciliation["human_review_required"])}
+    exceptions = {
+        "maintenance_attention": roster_attention,
+        "reconciliation": reconciliation,
+        "human_review_required": bool(roster_attention or reconciliation["human_review_required"]),
+    }
+    return build_maintenance_exceptions_report(exceptions, currency=currency)
 
 
 # ---------- accounting + permissions + reconciliation + period + reversal ----------
