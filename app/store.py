@@ -5327,7 +5327,14 @@ class Store:
             raise KeyError("work order not found")
         return _json_fields(dict(row), ["evidence_json"])
 
-    def list_work_orders(self, *, vehicle_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+    def list_work_orders(
+        self,
+        *,
+        vehicle_id: str | None = None,
+        status: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
         query = "SELECT * FROM work_orders WHERE 1=1"
         params: list[Any] = []
         if vehicle_id:
@@ -5337,6 +5344,12 @@ class Store:
             query += " AND status=?"
             params.append(status)
         query += " ORDER BY created_at DESC"
+        if limit is not None:
+            query += " LIMIT ? OFFSET ?"
+            params.extend([max(0, int(limit)), max(0, int(offset))])
+        elif offset:
+            query += " LIMIT -1 OFFSET ?"
+            params.append(max(0, int(offset)))
         with self.connect() as conn:
             rows = conn.execute(query, params).fetchall()
         return [_json_fields(dict(row), ["evidence_json"]) for row in rows]
@@ -5451,7 +5464,14 @@ class Store:
         self.audit("maintenance.invoice_recorded", actor=created_by, payload={"invoice_id": invoice_id, "total_minor": total_minor, "unknowns": checks["unknowns"]}, vehicle_id=vehicle_id)
         return {"invoice_id": invoice_id, "vendor": vendor, "invoice_number": invoice_number, "total_minor": total_minor, "currency": currency, "checks": checks, "verified": False, "reconciliation_status": "unreconciled"}
 
-    def list_invoices(self, *, vehicle_id: str | None = None, verified: bool | None = None) -> list[dict[str, Any]]:
+    def list_invoices(
+        self,
+        *,
+        vehicle_id: str | None = None,
+        verified: bool | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
         query = "SELECT * FROM invoices WHERE 1=1"
         params: list[Any] = []
         if vehicle_id:
@@ -5461,6 +5481,12 @@ class Store:
             query += " AND verified=?"
             params.append(int(verified))
         query += " ORDER BY invoice_date DESC"
+        if limit is not None:
+            query += " LIMIT ? OFFSET ?"
+            params.extend([max(0, int(limit)), max(0, int(offset))])
+        elif offset:
+            query += " LIMIT -1 OFFSET ?"
+            params.append(max(0, int(offset)))
         with self.connect() as conn:
             rows = conn.execute(query, params).fetchall()
         return [dict(row) for row in rows]

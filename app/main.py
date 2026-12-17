@@ -1113,14 +1113,32 @@ def route_efficiency(route_name: str, currency: str = "PHP") -> list[dict[str, A
 
 
 @app.get("/v1/efficiency/reports")
-def fleet_efficiency(period_days: int = 30, currency: str = "PHP") -> dict[str, Any]:
-    return build_fleet_efficiency_report(store.fleet_efficiency(period_days=period_days), currency=currency)
+def fleet_efficiency(period_days: int = 30, currency: str = "PHP", include_raw: bool = False) -> dict[str, Any]:
+    return build_fleet_efficiency_report(
+        store.fleet_efficiency(period_days=period_days),
+        currency=currency,
+        include_raw=include_raw,
+    )
 
 
 @app.post("/v1/efficiency/reconciliation/run")
-def efficiency_reconciliation(request: Request, currency: str = "PHP") -> dict[str, Any]:
+def efficiency_reconciliation(
+    request: Request,
+    currency: str = "PHP",
+    trip_limit: int = 10,
+    trip_offset: int = 0,
+    flagged_only: bool = False,
+    include_raw: bool = False,
+) -> dict[str, Any]:
     require_role(request, FINANCE_ROLES | {"fleet_manager", "auditor"})
-    return build_reconciliation_report(store.reconciliation(), currency=currency)
+    return build_reconciliation_report(
+        store.reconciliation(),
+        currency=currency,
+        trip_limit=trip_limit,
+        trip_offset=trip_offset,
+        flagged_only=flagged_only,
+        include_raw=include_raw,
+    )
 
 
 @app.post("/v1/efficiency/reports/draft")
@@ -1279,8 +1297,13 @@ def create_work_order(payload: WorkOrderIn, request: Request) -> dict[str, Any]:
 
 
 @app.get("/v1/maintenance/work-orders")
-def list_work_orders(vehicle_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
-    return store.list_work_orders(vehicle_id=vehicle_id, status=status)
+def list_work_orders(
+    vehicle_id: str | None = None,
+    status: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    return store.list_work_orders(vehicle_id=vehicle_id, status=status, limit=limit, offset=offset)
 
 
 @app.get("/v1/maintenance/work-orders/{work_order_id}")
@@ -1335,8 +1358,13 @@ def create_invoice(payload: InvoiceIn, request: Request) -> dict[str, Any]:
 
 
 @app.get("/v1/maintenance/invoices")
-def list_invoices(vehicle_id: str | None = None, verified: bool | None = None) -> list[dict[str, Any]]:
-    return store.list_invoices(vehicle_id=vehicle_id, verified=verified)
+def list_invoices(
+    vehicle_id: str | None = None,
+    verified: bool | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    return store.list_invoices(vehicle_id=vehicle_id, verified=verified, limit=limit, offset=offset)
 
 
 @app.post("/v1/maintenance/invoices/{invoice_id}/verify")
@@ -1363,7 +1391,12 @@ def maintenance_correction(payload: dict[str, Any], request: Request) -> dict[st
 
 
 @app.get("/v1/maintenance/exceptions")
-def maintenance_exceptions(currency: str = "PHP") -> dict[str, Any]:
+def maintenance_exceptions(
+    currency: str = "PHP",
+    attention_limit: int = 10,
+    attention_offset: int = 0,
+    include_raw: bool = False,
+) -> dict[str, Any]:
     roster_attention = [r for r in store.service_roster() if r["due_status"] in {"overdue", "overdue_safety_check", "due", "due_soon", "inspection_required"}]
     reconciliation = store.reconciliation()
     exceptions = {
@@ -1371,7 +1404,13 @@ def maintenance_exceptions(currency: str = "PHP") -> dict[str, Any]:
         "reconciliation": reconciliation,
         "human_review_required": bool(roster_attention or reconciliation["human_review_required"]),
     }
-    return build_maintenance_exceptions_report(exceptions, currency=currency)
+    return build_maintenance_exceptions_report(
+        exceptions,
+        currency=currency,
+        attention_limit=attention_limit,
+        attention_offset=attention_offset,
+        include_raw=include_raw,
+    )
 
 
 # ---------- accounting + permissions + reconciliation + period + reversal ----------
@@ -1411,8 +1450,21 @@ def trial_balance(currency: str = "PHP") -> dict[str, Any]:
 
 
 @app.get("/v1/accounting/reconciliation")
-def accounting_reconciliation(currency: str = "PHP") -> dict[str, Any]:
-    return build_reconciliation_report(store.reconciliation(), currency=currency)
+def accounting_reconciliation(
+    currency: str = "PHP",
+    trip_limit: int = 10,
+    trip_offset: int = 0,
+    flagged_only: bool = False,
+    include_raw: bool = False,
+) -> dict[str, Any]:
+    return build_reconciliation_report(
+        store.reconciliation(),
+        currency=currency,
+        trip_limit=trip_limit,
+        trip_offset=trip_offset,
+        flagged_only=flagged_only,
+        include_raw=include_raw,
+    )
 
 
 @app.post("/v1/accounting/invoices/{invoice_id}/post")
@@ -1422,7 +1474,7 @@ def post_verified_invoice(invoice_id: str, request: Request, account: str = "mai
 
 
 @app.get("/v1/financial-controls")
-def financial_controls(currency: str = "PHP") -> dict[str, Any]:
+def financial_controls(currency: str = "PHP", include_raw: bool = False) -> dict[str, Any]:
     reconciliation = store.reconciliation()
     trial_balance = store.trial_balance()
     controls = {
@@ -1444,7 +1496,7 @@ def financial_controls(currency: str = "PHP") -> dict[str, Any]:
             "human_review": True,
         },
     }
-    return build_financial_controls_report(controls, currency=currency)
+    return build_financial_controls_report(controls, currency=currency, include_raw=include_raw)
 
 
 # ---------- events + replay + audit ----------

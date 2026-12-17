@@ -932,8 +932,13 @@ def build_fleet_efficiency_report(
     fleet_data: dict[str, Any],
     *,
     currency: str = "PHP",
+    include_raw: bool = False,
 ) -> dict[str, Any]:
-    """Human-readable shaping of fleet_efficiency() output."""
+    """Human-readable shaping of fleet_efficiency() output.
+
+    Fleet-wide reports stay aggregate-only by default: per-trip rows are not
+    embedded, and the raw source dataset is opt-in via ``include_raw``.
+    """
     findings: list[dict[str, Any]] = []
 
     def finding(severity: str, code: str, message: str) -> None:
@@ -1002,7 +1007,7 @@ def build_fleet_efficiency_report(
         },
     ]
 
-    return {
+    report = {
         "period_days": period_days,
         "headline": f"Fleet Efficiency — {period_days} Days",
         "sections": sections,
@@ -1012,10 +1017,13 @@ def build_fleet_efficiency_report(
         "currency": currency,
         "notes": [
             "Distance is straight-line GPS, not road map matching.",
+            "Fleet summary only; inspect a single trip for per-trip details.",
             "Unknown is not zero: a blank value means the measurement was not recorded.",
         ],
-        "raw": fleet_data,
     }
+    if include_raw:
+        report["raw"] = fleet_data
+    return report
 
 
 # ============================================================================
@@ -1162,14 +1170,26 @@ def build_maintenance_exceptions_report(
     data: dict[str, Any],
     *,
     currency: str = "PHP",
+    attention_limit: int = 10,
+    attention_offset: int = 0,
+    include_raw: bool = False,
 ) -> dict[str, Any]:
-    """Human-readable shaping of maintenance attention + reconciliation exceptions."""
+    """Human-readable shaping of maintenance attention + reconciliation exceptions.
+
+    Attention components are paged (default 10) and raw records are opt-in so
+    the report size stays bounded as the fleet grows.
+    """
     findings: list[dict[str, Any]] = []
 
     def finding(severity: str, code: str, message: str) -> None:
         findings.append({"severity": severity, "code": code, "message": message})
 
     attention = list(data.get("maintenance_attention") or [])
+    total_attention = len(attention)
+    limit = max(1, min(int(attention_limit), 100))
+    offset = max(0, int(attention_offset))
+    attention_page = attention[offset : offset + limit]
+
     reconciliation = data.get("reconciliation") or {}
     human_review_required = bool(data.get("human_review_required"))
     trial = reconciliation.get("trial_balance") or {}
@@ -1183,6 +1203,16 @@ def build_maintenance_exceptions_report(
         unknowns_raw.update(str(token) for token in (item.get("unknowns") or []))
         if item.get("safety_critical"):
             safety_count += 1
+    unknowns_raw.update(str(token) for token in (reconciliation.get("unknowns") or []))
+
+    if total_attention:
+        finding(
+            SEVERITY_CRITICAL if safety_count else SEVERITY_WARNING,
+            "maintenance_attention",
+            f"{total_attention} component(s) require maintenance attention "
+            f"({safety_count} safety-critical).",
+        )
+    for item in attention_page:
         service_name = item.get("service_name") or humanise_unknown(item.get("component_type"))
         due_status = str(item.get("due_status") or "unknown")
         due_label = MAINTENANCE_DUE_STATUS_LABELS.get(
@@ -1198,7 +1228,6 @@ def build_maintenance_exceptions_report(
         if item.get("safety_critical"):
             message += " Safety-critical — qualified inspection and mechanic approval required."
         finding(severity, f"maintenance_{due_status}", message)
-    unknowns_raw.update(str(token) for token in (reconciliation.get("unknowns") or []))
 
     balanced = bool(trial.get("balanced"))
     if not balanced:
@@ -1228,22 +1257,38 @@ def build_maintenance_exceptions_report(
     if not attention and not findings:
         finding(SEVERITY_INFO, "clean", "No maintenance or reconciliation exceptions were recorded.")
 
+    if total_attention:
+        page_start = offset + 1 if attention_page else 0
+        page_end = offset + len(attention_page)
+        shown_display = (
+            f"{page_start}–{page_end} of {total_attention}"
+            if attention_page
+            else f"No components at offset {offset} of {total_attention}"
+        )
+    else:
+        shown_display = "0 of 0"
+
+    show_status = STATUS_WARNING if attention_page else STATUS_OK
     sections: list[dict[str, Any]] = [
         {
             "id": "attention_summary",
             "title": "Attention Summary",
             "items": [
-                _item("Components requiring attention", len(attention), format_count(len(attention)),
-                      status=STATUS_WARNING if attention else STATUS_OK),
+                _item("Components requiring attention", total_attention, format_count(total_attention),
+                      status=STATUS_WARNING if attention_page else STATUS_OK),
                 _item("Safety-critical items", safety_count, format_count(safety_count),
                       status=STATUS_WARNING if safety_count else STATUS_OK),
+                _item("Components shown", len(attention_page), shown_display,
+                      status=show_status,
+                      hint="Paged; request the next page for more components, or inspect one vehicle or component for full detail.",
+                      ),
                 _item("Human review required", human_review_required, _yes_no(human_review_required),
                       status=STATUS_WARNING if human_review_required else STATUS_OK),
             ],
         }
     ]
 
-    for index, item in enumerate(attention, start=1):
+    for index, item in enumerate(attention_page, start=offset + 1):
         sections.append(_maintenance_attention_section(item, index))
 
     sections.append(
@@ -1273,8 +1318,15 @@ def build_maintenance_exceptions_report(
         }
     )
 
-    return {
-        "headline": f"Maintenance Exceptions — {len(attention)} item(s) need attention",
+    if total_attention == 1:
+        headline = "Maintenance Exceptions — 1 component needs attention"
+    elif total_attention:
+        headline = f"Maintenance Exceptions — {total_attention} components need attention"
+    else:
+        headline = "Maintenance Exceptions — no maintenance items need attention"
+
+    report = {
+        "headline": headline,
         "sections": sections,
         "findings": findings,
         "unknowns": humanise_tokens(sorted(unknowns_raw)),
@@ -1283,10 +1335,13 @@ def build_maintenance_exceptions_report(
         "notes": [
             "Conditional reminders only: they do not certify mechanical condition, safety, or replacement.",
             "Qualified inspection, verified evidence, and mechanic approval are required before acting.",
+            "Fleet report is summary + paged component rows; raw records are opt-in only.",
             "Unknown is not zero: a blank value means the measurement was not recorded.",
         ],
-        "raw": data,
     }
+    if include_raw:
+        report["raw"] = data
+    return report
 
 
 # ============================================================================
@@ -1403,8 +1458,16 @@ def build_reconciliation_report(
     reconciliation: dict[str, Any],
     *,
     currency: str = "PHP",
+    trip_limit: int = 10,
+    trip_offset: int = 0,
+    flagged_only: bool = False,
+    include_raw: bool = False,
 ) -> dict[str, Any]:
-    """Human-readable shaping of store.reconciliation() output."""
+    """Human-readable shaping of store.reconciliation() output.
+
+    Fleet reconciliation can span hundreds of buses and thousands of trips, so
+    per-trip sections are paged (default 10) and raw records are opt-in.
+    """
     findings: list[dict[str, Any]] = []
 
     def finding(severity: str, code: str, message: str) -> None:
@@ -1413,6 +1476,14 @@ def build_reconciliation_report(
     trial = reconciliation.get("trial_balance") or {}
     invoice_issues = list(reconciliation.get("invoice_issues") or [])
     trip_reconciliations = list(reconciliation.get("trip_reconciliation") or [])
+    filtered_trips = (
+        [trip for trip in trip_reconciliations if trip.get("human_review_required")]
+        if flagged_only
+        else trip_reconciliations
+    )
+    limit = max(1, min(int(trip_limit), 100))
+    offset = max(0, int(trip_offset))
+    trip_page = filtered_trips[offset : offset + limit]
     verified_fuel_count = reconciliation.get("verified_fuel_record_count")
     exception_count = reconciliation.get("trip_reconciliation_exception_count", 0)
     human_review_required = reconciliation.get("human_review_required", False)
@@ -1462,6 +1533,33 @@ def build_reconciliation_report(
             )
         )
 
+    if filtered_trips:
+        page_start = offset + 1 if trip_page else 0
+        page_end = offset + len(trip_page)
+        trip_shown_display = (
+            f"{page_start}–{page_end} of {len(filtered_trips)}"
+            if trip_page
+            else f"No trips at offset {offset} of {len(filtered_trips)}"
+        )
+    else:
+        trip_shown_display = "0 of 0"
+
+    trip_exception_items = [
+        _item("Trips recorded", len(trip_reconciliations), format_count(len(trip_reconciliations))),
+        _item("Trips requiring review", exception_count, format_count(exception_count)),
+        _item("Verified fuel records awaiting review", verified_fuel_count,
+              format_count(verified_fuel_count),
+              status=STATUS_OK if verified_fuel_count == 0 else STATUS_WARNING,
+              hint="Fuel records are not posted to the ledger until reviewed."),
+        _item("Human review required", human_review_required, _yes_no(human_review_required),
+              status=STATUS_WARNING if human_review_required else STATUS_OK),
+        _item("Trip details shown", len(trip_page), trip_shown_display,
+              status=STATUS_WARNING if trip_page else STATUS_OK,
+              hint="Paged; request the next page for more trips, or open one trip report for full detail."),
+    ]
+    if flagged_only:
+        trip_exception_items.append(_item("Flagged trips only", True, "Yes"))
+
     sections = [
         {
             "id": "trial_balance",
@@ -1486,19 +1584,11 @@ def build_reconciliation_report(
         {
             "id": "trip_exceptions",
             "title": "Trip Exceptions",
-            "items": [
-                _item("Trips requiring review", exception_count, format_count(exception_count)),
-                _item("Verified fuel records awaiting review", verified_fuel_count,
-                      format_count(verified_fuel_count),
-                      status=STATUS_OK if verified_fuel_count == 0 else STATUS_WARNING,
-                      hint="Fuel records are not posted to the ledger until reviewed."),
-                _item("Human review required", human_review_required, _yes_no(human_review_required),
-                      status=STATUS_WARNING if human_review_required else STATUS_OK),
-            ],
+            "items": trip_exception_items,
         },
     ]
 
-    for index, trip in enumerate(trip_reconciliations, start=1):
+    for index, trip in enumerate(trip_page, start=offset + 1):
         trip_id = trip.get("trip_id") or f"Unknown trip {index}"
         sections.append(
             {
@@ -1517,7 +1607,7 @@ def build_reconciliation_report(
             }
         )
 
-    return {
+    report = {
         "headline": "Reconciliation Summary",
         "sections": sections,
         "findings": findings,
@@ -1525,10 +1615,13 @@ def build_reconciliation_report(
         "currency": currency,
         "notes": [
             "Revenue is conductor-reported and not independently verified unless stated.",
+            "Paged report: request the next page to inspect more trips, or ask for review cases only; raw records are requested explicitly only.",
             "Unknown is not zero: a blank value means the measurement was not recorded.",
         ],
-        "raw": reconciliation,
     }
+    if include_raw:
+        report["raw"] = reconciliation
+    return report
 
 
 # ============================================================================
@@ -1681,8 +1774,13 @@ def build_financial_controls_report(
     controls: dict[str, Any],
     *,
     currency: str = "PHP",
+    include_raw: bool = False,
 ) -> dict[str, Any]:
-    """Human-readable shaping of financial_controls endpoint output."""
+    """Human-readable shaping of financial_controls endpoint output.
+
+    This is a fleet-level summary. Per-trip reconciliation is paged separately
+    (``/v1/accounting/reconciliation``) and raw records are opt-in.
+    """
     findings: list[dict[str, Any]] = []
 
     def finding(severity: str, code: str, message: str) -> None:
@@ -1760,8 +1858,14 @@ def build_financial_controls_report(
             "id": "reconciliation",
             "title": "Reconciliation",
             "items": [
+                _item("Trip reconciliations recorded", len(trip_reconciliations),
+                      format_count(len(trip_reconciliations))),
                 _item("Trip exceptions", reconciliation.get("trip_reconciliation_exception_count"),
-                      format_count(reconciliation.get("trip_reconciliation_exception_count"))),
+                      format_count(reconciliation.get("trip_reconciliation_exception_count")),
+                      status=STATUS_WARNING
+                      if reconciliation.get("trip_reconciliation_exception_count")
+                      else STATUS_OK,
+                      hint="Per-trip detail is paged separately in Accounting Reconciliation."),
                 _item("Unposted verified invoices", len(invoice_issues), format_count(len(invoice_issues)),
                       status=STATUS_WARNING if invoice_issues else STATUS_OK),
                 _item("Verified fuel records awaiting review", reconciliation.get("verified_fuel_record_count"),
@@ -1775,17 +1879,7 @@ def build_financial_controls_report(
         },
     ]
 
-    for index, trip in enumerate(trip_reconciliations, start=1):
-        trip_id = trip.get("trip_id") or f"Unknown trip {index}"
-        sections.append(
-            {
-                "id": f"trip_{trip_id}",
-                "title": f"Trip {trip_id}",
-                "items": _trip_reconciliation_items(trip, currency),
-            }
-        )
-
-    return {
+    report = {
         "headline": "Financial Controls",
         "sections": sections,
         "findings": findings,
@@ -1793,10 +1887,13 @@ def build_financial_controls_report(
         "currency": currency,
         "notes": [
             "This report is assistive: AI cannot post journals, approve payments, or certify records.",
+            "Fleet summary only: per-trip rows are paged in Accounting Reconciliation; raw records are opt-in only.",
             "Unknown is not zero: a blank value means the measurement was not recorded.",
         ],
-        "raw": controls,
     }
+    if include_raw:
+        report["raw"] = controls
+    return report
 
 
 # ============================================================================

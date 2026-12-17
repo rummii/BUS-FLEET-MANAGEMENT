@@ -156,7 +156,7 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 });
 
 // ---------- Dashboard ----------
-document.getElementById('refresh-dashboard').addEventListener('click', async () => { try { output('dashboard-output', { efficiency: await api('/v1/efficiency/reports'), exceptions: await api('/v1/maintenance/exceptions'), reconciliation: await api('/v1/financial-controls'), work_orders: await api('/v1/maintenance/work-orders'), invoices: await api('/v1/maintenance/invoices') }); } catch (e) { showError('dashboard-output', e); } });
+document.getElementById('refresh-dashboard').addEventListener('click', async () => { try { output('dashboard-output', { efficiency: await api('/v1/efficiency/reports'), exceptions: await api('/v1/maintenance/exceptions'), reconciliation: await api('/v1/financial-controls'), work_orders: await api('/v1/maintenance/work-orders?limit=10'), invoices: await api('/v1/maintenance/invoices?limit=10') }); } catch (e) { showError('dashboard-output', e); } });
 document.getElementById('load-vehicles').addEventListener('click', async () => { try { output('vehicles-output', await api('/v1/vehicles')); } catch (e) { showError('vehicles-output', e); } });
 
 // ---------- Components ----------
