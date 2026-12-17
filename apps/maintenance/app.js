@@ -2,10 +2,144 @@ const API = '';
 let currentRole = 'mechanic';
 const headers = () => ({ 'Content-Type': 'application/json', 'X-Role': currentRole, 'X-Actor': currentRole + '-test' });
 async function api(path, options = {}) { const response = await fetch(API + path, { ...options, headers: { ...headers(), ...(options.headers || {}) } }); const body = await response.json().catch(() => ({})); if (!response.ok) throw new Error(typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail || body)); return body; }
-function escapeHtml(value) { return String(value).replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c])); }
-function render(value) { if (value == null) return '<p class="unknown">Unknown / no verified data; not zero</p>'; if (Array.isArray(value)) return value.length ? '<ul>' + value.map(render).map(v => '<li>' + v + '</li>').join('') + '</ul>' : '<p class="unknown">No verified + conditional + unknown records</p>'; if (typeof value === 'object') return '<dl>' + Object.entries(value).map(([k, v]) => '<dt>' + escapeHtml(k) + '</dt><dd>' + render(v) + '</dd>').join('') + '</dl>'; return '<span>' + escapeHtml(value) + '</span>'; }
+function escapeHtml(value) { return String(value == null ? '' : value).replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c])); }
+
+const NOT_RECORDED = 'Not recorded';
+const REPORT_STATUS_LABELS = {
+  draft: 'Draft — assistive AI, not verified',
+  needs_review: 'Draft — assistive AI, awaiting review',
+  corrected_draft: 'Corrected draft — awaiting re-review',
+  final: 'Final — human reviewed and approved'
+};
+const REPORT_EXTRA_TITLES = {
+  unknowns: 'Unknown fields (not zero)',
+  mismatch_flags: 'Mismatch flags',
+  contradictions: 'Contradictions and review flags',
+  recommendations: 'Recommendations (conditional — verify before acting)',
+  conditional_causes: 'Conditional causes (investigate, not conclusions)',
+  audit_questions: 'Audit questions',
+  stopovers: 'Stopovers'
+};
+const REPORT_INTERNAL_KEYS = new Set([
+  'headline', 'status', 'sections', 'findings', 'notes', 'disclaimer', 'raw',
+  'period_days', 'trip_id', 'report_id', 'version', 'generated_at', 'currency'
+]);
+
+function humaniseKey(key) {
+  const text = String(key == null ? '' : key).replace(/_/g, ' ').trim();
+  if (!text) return '';
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function humaniseText(value) {
+  if (value == null || value === '') return NOT_RECORDED;
+  const text = String(value);
+  if (/^(unknown|not_recorded|none)$/i.test(text.trim())) return NOT_RECORDED;
+  if (REPORT_STATUS_LABELS[text]) return REPORT_STATUS_LABELS[text];
+  if (/^[a-z0-9]+(_[a-z0-9]+)+$/.test(text)) {
+    const spaced = text.replace(/_/g, ' ');
+    return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+  }
+  return text;
+}
+
+function isShapedReport(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value) &&
+    Array.isArray(value.sections) &&
+    value.sections.every(s => s && typeof s === 'object' && Array.isArray(s.items)));
+}
+
+function renderRaw(raw, title) {
+  if (raw === undefined) return '';
+  let text;
+  try { text = JSON.stringify(raw, null, 2); } catch (e) { text = String(raw); }
+  return '<details class="report-raw"><summary>' + escapeHtml(title || 'Technical details (raw records)') +
+    '</summary><pre>' + escapeHtml(text) + '</pre></details>';
+}
+
+function renderFindings(findings) {
+  if (!Array.isArray(findings) || !findings.length) return '';
+  return '<ul class="report-findings">' + findings.map(f => {
+    const message = typeof f === 'string'
+      ? f
+      : (f && typeof f === 'object' ? (f.message || f.label || JSON.stringify(f)) : String(f));
+    const severity = f && typeof f === 'object' && f.severity ? String(f.severity).toLowerCase() : 'info';
+    return '<li class="finding severity-' + escapeHtml(severity) + '">' + escapeHtml(message) + '</li>';
+  }).join('') + '</ul>';
+}
+
+function renderReportItem(item) {
+  const status = item.status || 'ok';
+  const display = item.display == null || item.display === '' ? NOT_RECORDED : humaniseText(item.display);
+  const hint = item.hint ? '<span class="report-hint">' + escapeHtml(String(item.hint)) + '</span>' : '';
+  return '<div class="report-item status-' + escapeHtml(status) + '">' +
+    '<dt>' + escapeHtml(item.label || 'Item') + '</dt>' +
+    '<dd><span class="report-value">' + escapeHtml(display) + '</span>' + hint + '</dd></div>';
+}
+
+function renderReport(report) {
+  let html = '<div class="report">';
+  if (report.headline) html += '<p class="report-headline">' + escapeHtml(report.headline) + '</p>';
+  if (report.status) {
+    const label = typeof report.status === 'object'
+      ? (report.status.label || humaniseText(report.status.key))
+      : humaniseText(report.status);
+    html += '<p class="report-status">' + escapeHtml(label) + '</p>';
+  }
+  html += renderFindings(report.findings);
+  html += report.sections.map(section =>
+    '<section class="report-section"><h4>' + escapeHtml(section.title || 'Details') + '</h4>' +
+    (section.items.length
+      ? '<dl class="report-grid">' + section.items.map(renderReportItem).join('') + '</dl>'
+      : '<p class="unknown">' + NOT_RECORDED + '</p>') +
+    '</section>'
+  ).join('');
+  Object.entries(report).forEach(([key, value]) => {
+    if (REPORT_INTERNAL_KEYS.has(key)) return;
+    if (value == null || (Array.isArray(value) && !value.length)) return;
+    html += '<section class="report-extra"><h4>' + escapeHtml(REPORT_EXTRA_TITLES[key] || humaniseKey(key)) +
+      '</h4>' + render(value) + '</section>';
+  });
+  if (Array.isArray(report.notes) && report.notes.length) {
+    html += '<details class="report-raw"><summary>Reading notes</summary><ul class="report-notes">' +
+      report.notes.map(n => '<li>' + escapeHtml(String(n)) + '</li>').join('') + '</ul></details>';
+  }
+  if (report.disclaimer) html += '<p class="report-disclaimer">' + escapeHtml(String(report.disclaimer)) + '</p>';
+  html += renderRaw(report.raw, 'Technical details (raw records)');
+  html += '</div>';
+  return html;
+}
+
+function renderObject(value) {
+  const entries = Object.entries(value);
+  if (!entries.length) return '<span class="unknown">' + NOT_RECORDED + '</span>';
+  const rows = entries.filter(([key]) => key !== 'raw');
+  let html = '<dl class="record-fields">' + rows.map(([key, item]) =>
+    '<dt>' + escapeHtml(humaniseKey(key)) + '</dt><dd>' + render(item) + '</dd>'
+  ).join('') + '</dl>';
+  if (Object.prototype.hasOwnProperty.call(value, 'raw')) {
+    html += renderRaw(value.raw, 'Technical details (raw records)');
+  }
+  return html;
+}
+
+function render(value) {
+  if (value == null || value === '') return '<span class="unknown">' + NOT_RECORDED + '</span>';
+  if (typeof value === 'boolean') return '<span>' + (value ? 'Yes' : 'No') + '</span>';
+  if (typeof value === 'number') return '<span>' + escapeHtml(value) + '</span>';
+  if (typeof value === 'string') return '<span>' + escapeHtml(humaniseText(value)) + '</span>';
+  if (Array.isArray(value)) {
+    if (!value.length) return '<span class="unknown">None recorded</span>';
+    if (value.every(v => v == null || typeof v !== 'object')) {
+      return '<ul class="plain-list">' + value.map(v => '<li>' + render(v) + '</li>').join('') + '</ul>';
+    }
+    return '<ol class="record-list">' + value.map(v => '<li>' + render(v) + '</li>').join('') + '</ol>';
+  }
+  if (isShapedReport(value)) return renderReport(value);
+  return renderObject(value);
+}
 function output(id, value) { document.getElementById(id).innerHTML = render(value); }
-function showError(id, error) { output(id, { error: error.message, no_silent_correction: true, human_review_required: true }); }
+function showError(id, error) { document.getElementById(id).innerHTML = '<p class="error"><strong>Error:</strong> ' + escapeHtml(error && error.message ? error.message : String(error)) + '</p>'; }
 function num(id) { const value = document.getElementById(id).value; return value === '' ? null : Number(value); }
 function str(id) { const value = document.getElementById(id).value.trim(); return value || null; }
 function csv(id) { return (str(id) || '').split(',').map(v => v.trim()).filter(Boolean); }

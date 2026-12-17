@@ -1420,8 +1420,8 @@ def financial_controls(currency: str = "PHP") -> dict[str, Any]:
     reconciliation = store.reconciliation()
     trial_balance = store.trial_balance()
     controls = {
-        "reconciliation": build_reconciliation_report(reconciliation, currency=currency),
-        "trial_balance": build_trial_balance_report(trial_balance, currency=currency),
+        "reconciliation": reconciliation,
+        "trial_balance": trial_balance,
         "controls": {
             "integer_minor_units": True,
             "balanced_double_entry": True,
@@ -1438,7 +1438,7 @@ def financial_controls(currency: str = "PHP") -> dict[str, Any]:
             "human_review": True,
         },
     }
-    return controls
+    return build_financial_controls_report(controls, currency=currency)
 
 
 # ---------- events + replay + audit ----------
