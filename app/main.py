@@ -1293,7 +1293,8 @@ def maintenance_odometer(payload: OdometerIn, request: Request) -> dict[str, Any
 @app.post("/v1/maintenance/work-orders")
 def create_work_order(payload: WorkOrderIn, request: Request) -> dict[str, Any]:
     user = require_role(request, MAINTENANCE_ROLES)
-    return store.create_work_order(**payload.model_dump(), created_by=user if payload.created_by == "mechanic-test" else payload.created_by, actor=user)
+    data = payload.model_dump(exclude={"created_by"})
+    return store.create_work_order(**data, created_by=user if payload.created_by == "mechanic-test" else payload.created_by, actor=user)
 
 
 @app.get("/v1/maintenance/work-orders")
@@ -1322,7 +1323,7 @@ def approve_work_order(work_order_id: str, request: Request, payload: WorkOrderT
     req = request
     user = require_role(req, MAINTENANCE_ROLES)
     payload = payload or WorkOrderTransitionIn()
-    return store.transition_work_order(work_order_id, action="approve", actor=user, approved_by=payload.approved_by or user, notes=payload.notes)
+    return store.transition_work_order(work_order_id, action="approve", actor=user, approved_by=payload.approved_by, notes=payload.notes)
 
 
 @app.post("/v1/maintenance/work-orders/{work_order_id}/start")
@@ -1336,7 +1337,7 @@ def complete_work_order(work_order_id: str, request: Request, payload: WorkOrder
     req = request
     user = require_role(req, MAINTENANCE_ROLES)
     payload = payload or WorkOrderTransitionIn()
-    return store.transition_work_order(work_order_id, action="complete", actor=user, approved_by=payload.approved_by or user, actual_cost_minor=payload.actual_cost_minor, invoice_id=payload.invoice_id, notes=payload.notes)
+    return store.transition_work_order(work_order_id, action="complete", actor=user, approved_by=payload.approved_by, actual_cost_minor=payload.actual_cost_minor, invoice_id=payload.invoice_id, notes=payload.notes)
 
 
 @app.post("/v1/maintenance/work-orders/{work_order_id}/cancel")
