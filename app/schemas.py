@@ -224,6 +224,7 @@ class TripStartIn(BaseModel):
     route_name: str | None = None
     province: str | None = None
     trip_id: str | None = None
+    scheduled_trip_id: str | None = None
     occupancy_start: int = Field(default=0, ge=0)
     odometer_start: float | None = Field(default=None, ge=0)
 

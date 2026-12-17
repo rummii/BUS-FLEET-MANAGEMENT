@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS trips (
     started_at TEXT NOT NULL,
     ended_at TEXT,
     scheduled_start_at TEXT,
+    scheduled_trip_id TEXT,
     status TEXT NOT NULL DEFAULT 'active',
     occupancy_start INTEGER NOT NULL DEFAULT 0 CHECK(occupancy_start >= 0),
     occupancy_end INTEGER CHECK(occupancy_end IS NULL OR occupancy_end >= 0),
@@ -1130,6 +1131,13 @@ class Store:
                         WHERE vehicle_id IS NULL
                         """
                     )
+            except Exception:
+                pass
+            # Migrate trips: add scheduled_trip_id link column if missing
+            try:
+                tr = conn.execute("PRAGMA table_info(trips)").fetchall()
+                if tr and not any(row["name"] == "scheduled_trip_id" for row in tr):
+                    conn.execute("ALTER TABLE trips ADD COLUMN scheduled_trip_id TEXT")
             except Exception:
                 pass
             conn.execute("BEGIN")
@@ -2849,12 +2857,21 @@ class Store:
         route_name: str | None = None,
         province: str | None = None,
         trip_id: str | None = None,
+        scheduled_trip_id: str | None = None,
         occupancy_start: int = 0,
         odometer_start: float | None = None,
         actor: str = "conductor-test",
     ) -> dict[str, Any]:
         self.get_vehicle(vehicle_id)
         require_non_negative(occupancy_start, "occupancy_start")
+        scheduled = None
+        if scheduled_trip_id:
+            with self.connect() as conn:
+                row = conn.execute("SELECT * FROM scheduled_trips WHERE trip_id=?", (scheduled_trip_id,)).fetchone()
+            if not row:
+                raise KeyError("scheduled trip not found")
+            scheduled = dict(row)
+            route_name = route_name or scheduled.get("route_name")
         trip_id = trip_id or new_id("trip")
         now = utc_now()
         with self._lock, self.connect() as conn:
@@ -2862,13 +2879,15 @@ class Store:
                 """
                 INSERT INTO trips(
                     trip_id,vehicle_id,conductor_id,driver_id,route_name,province,started_at,
-                    status,occupancy_start,odometer_start,created_at,updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                    scheduled_start_at,scheduled_trip_id,status,occupancy_start,odometer_start,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
-                (trip_id, vehicle_id, conductor_id, driver_id, route_name, province, now, "active", occupancy_start, odometer_start, now, now),
+                (trip_id, vehicle_id, conductor_id, driver_id, route_name, province, now,
+                 scheduled.get("scheduled_start") if scheduled else None, scheduled_trip_id,
+                 "active", occupancy_start, odometer_start, now, now),
             )
             conn.execute("UPDATE vehicles SET status='in_service',updated_at=? WHERE vehicle_id=?", (now, vehicle_id))
-        self.audit("trip.started", actor=actor, payload={"conductor_id": conductor_id, "route_name": route_name}, vehicle_id=vehicle_id, trip_id=trip_id)
+        self.audit("trip.started", actor=actor, payload={"conductor_id": conductor_id, "route_name": route_name, "scheduled_trip_id": scheduled_trip_id}, vehicle_id=vehicle_id, trip_id=trip_id)
         return self.get_trip(trip_id)
 
     def get_trip(self, trip_id: str) -> dict[str, Any]:
@@ -6244,7 +6263,23 @@ class Store:
             with self.connect() as conn:
                 ticket = conn.execute("SELECT * FROM tickets WHERE credential=?", (credential,)).fetchone()
             if trip_id and ticket and trip_id != ticket["trip_id"]:
-                result = "wrong_trip"
+                # A conductor runs an operational trip that may be linked to the
+                # scheduled trip the ticket was sold on; accept the scan when linked.
+                with self.connect() as conn:
+                    op_trip = conn.execute("SELECT scheduled_trip_id FROM trips WHERE trip_id=?", (trip_id,)).fetchone()
+                if not (op_trip and op_trip["scheduled_trip_id"] == ticket["trip_id"]):
+                    result = "wrong_trip"
+                else:
+                    accepted = True
+                    result = "accepted"
+                    if scan_type == "check_in":
+                        if ticket["checked_in_at"]:
+                            accepted = False
+                            result = "already_checked_in"
+                        else:
+                            with self._lock, self.connect() as conn:
+                                conn.execute("UPDATE tickets SET checked_in_at=? WHERE ticket_id=?", (scan_timestamp or utc_now(), ticket["ticket_id"]))
+                                conn.execute("UPDATE reservations SET status='checked_in' WHERE reservation_id=? AND status='confirmed'", (ticket["reservation_id"],))
             else:
                 accepted = True
                 result = "accepted"
