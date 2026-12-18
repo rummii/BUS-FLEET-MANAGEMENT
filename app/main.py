@@ -1505,18 +1505,35 @@ def financial_controls(currency: str = "PHP", include_raw: bool = False) -> dict
 # ---------- CEO chat assistant (read-only over live data) ----------
 
 def _executive_llm() -> Any:
-    """DeepSeek adapter when configured; None keeps the local rules engine."""
-    if os.getenv("BUS_FLEET_LLM_PROVIDER", "").strip().lower() != "deepseek":
+    """LLM adapter when configured; None keeps the local rules engine."""
+    provider = os.getenv("BUS_FLEET_LLM_PROVIDER", "").strip().lower()
+    if not provider:
         return None
-    api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
-    if not api_key:
-        return None
-    from .llm import DeepSeekClient
+    from .llm import OpenAICompatibleClient
 
-    return DeepSeekClient(
+    if provider == "ollama":
+        return OpenAICompatibleClient(
+            api_key=os.getenv("LLM_API_KEY", "ollama"),
+            model=os.getenv("LLM_MODEL", "qwen2.5:1.5b"),
+            base_url=os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1"),
+        )
+    if provider == "deepseek":
+        api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+        if not api_key:
+            return None
+        return OpenAICompatibleClient(
+            api_key=api_key,
+            model=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
+            base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+        )
+    api_key = os.getenv("LLM_API_KEY", "").strip()
+    base_url = os.getenv("LLM_BASE_URL", "").strip()
+    if not api_key or not base_url:
+        return None
+    return OpenAICompatibleClient(
         api_key=api_key,
-        model=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
-        base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+        model=os.getenv("LLM_MODEL", "gpt-4o-mini"),
+        base_url=base_url,
     )
 
 

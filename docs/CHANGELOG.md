@@ -1,5 +1,13 @@
 # Changelog
 
+## Free local LLM option (Ollama) for the CEO assistant — 2026-12-19
+
+- `app/llm.py` generalized from `DeepSeekClient` to `OpenAICompatibleClient` (alias kept): works with DeepSeek, Ollama or any OpenAI-compatible endpoint.
+- Provider config: `BUS_FLEET_LLM_PROVIDER=ollama` with `LLM_MODEL` (default `qwen2.5:1.5b`), `LLM_BASE_URL` (default `http://127.0.0.1:11434/v1`); generic providers use `LLM_API_KEY` + `LLM_BASE_URL` + `LLM_MODEL`.
+- Routing also accepts models without native tool-calling: tool names in the reply content are validated against the catalog.
+- Phrasing prompt tightened: the model may not call anything overdue/due/paid/approved unless the tool results literally say so.
+- Verified live with Ollama `qwen2.5:3b` on CPU: routing + phrasing work and `evidence.llm` reports the model. 11 new/updated tests; 94 automated tests passing.
+
 ## DeepSeek LLM layer for the CEO assistant — 2026-12-18
 
 - New `app/llm.py` `DeepSeekClient` (OpenAI-compatible chat completions) used for two narrow jobs: routing a question to the read-only tool catalog and phrasing the answer from tool results only.

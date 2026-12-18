@@ -1,4 +1,7 @@
-"""LLM adapter for the CEO assistant (DeepSeek, OpenAI-compatible chat API).
+"""LLM adapter for the CEO assistant (OpenAI-compatible chat APIs).
+
+Works with DeepSeek, Ollama (local, free) or any OpenAI-compatible endpoint configured
+by `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY`.
 
 The model is used for two narrow jobs:
   1. routing: choose which read-only tools a question needs (validated against the
@@ -23,19 +26,20 @@ ROUTING_SYSTEM = (
 
 PHRASING_SYSTEM = (
     "You summarise fleet data for a CEO using ONLY the provided tool results. "
-    "Never invent numbers, names or statuses. If a value is missing say it is not recorded. "
+    "Never invent numbers, names or statuses. Never call something overdue, due, paid or approved "
+    "unless the tool results literally say so. If a value is missing say it is not recorded. "
     "Never say a payment, approval or release happened. Keep it to two short sentences."
 )
 
 
-class DeepSeekClient:
+class OpenAICompatibleClient:
     def __init__(
         self,
         *,
         api_key: str,
         model: str = "deepseek-chat",
         base_url: str = "https://api.deepseek.com",
-        timeout: int = 30,
+        timeout: int = 60,
     ) -> None:
         if not api_key:
             raise ValueError("api_key required")
@@ -85,11 +89,18 @@ class DeepSeekClient:
             [{"role": "system", "content": ROUTING_SYSTEM}, {"role": "user", "content": question}],
             tools=tools,
         )
+        message = self._message(data)
         names: list[str] = []
-        for call in self._message(data).get("tool_calls") or []:
+        for call in message.get("tool_calls") or []:
             name = str(((call.get("function") or {}).get("name")) or "").strip()
             if name in catalog and name not in names:
                 names.append(name)
+        if not names:
+            # Small local models may answer with JSON/plain text instead of tool calls.
+            content = str(message.get("content") or "")
+            for name in catalog:
+                if name in content and name not in names:
+                    names.append(name)
         return names
 
     def phrase(self, question: str, results: list[dict[str, Any]]) -> str:
@@ -102,3 +113,7 @@ class DeepSeekClient:
             {"role": "user", "content": f"Question: {question}\nTool results:\n{context}"},
         ])
         return str(self._message(data).get("content") or "").strip()
+
+
+# Backwards-compatible name used by earlier code and docs.
+DeepSeekClient = OpenAICompatibleClient

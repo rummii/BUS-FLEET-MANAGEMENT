@@ -109,6 +109,12 @@ def test_deepseek_phrase_returns_trimmed_content() -> None:
     assert client.phrase("q", [{"tool": "routes_today", "lines": ["x"]}]) == "Two buses are active."
 
 
+def test_route_falls_back_to_content_for_models_without_tool_calls() -> None:
+    client = DeepSeekClient(api_key="test-key")
+    client._chat = lambda messages, tools=None: {"choices": [{"message": {"content": '{"tools": ["revenue"]}'}}]}  # type: ignore[method-assign]
+    assert client.route("money?", {"revenue": "desc", "fleet": "desc"}) == ["revenue"]
+
+
 def test_deepseek_requires_api_key() -> None:
     with pytest.raises(ValueError, match="api_key required"):
         DeepSeekClient(api_key="")
@@ -126,3 +132,9 @@ def test_executive_llm_from_environment(monkeypatch) -> None:
     llm = main._executive_llm()
     assert isinstance(llm, DeepSeekClient)
     assert llm.model == "deepseek-chat"
+
+    monkeypatch.setenv("BUS_FLEET_LLM_PROVIDER", "ollama")
+    local = main._executive_llm()
+    assert isinstance(local, DeepSeekClient)
+    assert local.base_url == "http://127.0.0.1:11434/v1"
+    assert local.model == "qwen2.5:1.5b"
