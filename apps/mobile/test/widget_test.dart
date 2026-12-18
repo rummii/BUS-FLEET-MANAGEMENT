@@ -15,6 +15,16 @@ void main() {
     expect(find.byType(NavigationBar), findsOneWidget);
   });
 
+  testWidgets('customer tab shows the booking flow search form', (tester) async {
+    await tester.pumpWidget(const BusFleetApp());
+
+    expect(find.text('Book a bus ticket'), findsOneWidget);
+    expect(find.text('From'), findsOneWidget);
+    expect(find.text('To'), findsOneWidget);
+    expect(find.text('Search trips'), findsOneWidget);
+    expect(find.text('EDSA Cubao'), findsOneWidget);
+  });
+
   testWidgets('switching to the Track tab shows the bus number field', (tester) async {
     await tester.pumpWidget(const BusFleetApp());
 

@@ -2,8 +2,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
-import 'package:qr_flutter/qr_flutter.dart';
 import 'api_service.dart';
+import 'customer_booking.dart';
 
 void main() => runApp(const BusFleetApp());
 
@@ -30,8 +30,6 @@ class _HomePageState extends State<HomePage> {
   int tab = 0;
   bool loading = false;
   String output = 'No verified data; unknown is not zero. Sandbox only.';
-  String? savedQr;
-  String? reservationId;
   String? tripId;
   String? vehicleId;
   String? stopoverId;
@@ -55,7 +53,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = [customerPage(), conductorPage(), trackingPage(), maintenancePage()];
+    final pages = [CustomerBookingPage(api: api), conductorPage(), trackingPage(), maintenancePage()];
     return Scaffold(
       appBar: AppBar(title: const Text('Fleet Sandbox')),
       body: Padding(
@@ -83,28 +81,6 @@ class _HomePageState extends State<HomePage> {
       ),
     );
   }
-
-  Widget customerPage() => SingleChildScrollView(child: Column(children: [
-        button('Load scheduled trips', () async { api.role='customer'; await run(() => api.get('/v1/scheduled/trips')); }),
-        button('Load provincial trips', () async { api.role='customer'; await run(() => api.get('/v1/trips')); }),
-        button('Load my bookings', () async { api.role='customer'; await run(() => api.get('/v1/scheduled/bookings')); }),
-        button('Pay latest reservation sandbox', () async {
-          if (reservationId == null) return show({'info': 'Create reservation on web or conductor; reservation id unknown.'});
-          setState(() => loading = true);
-          try {
-            final result = await api.post('/v1/scheduled/reservations/$reservationId/pay', {'payment_reference': 'sandbox-${DateTime.now().microsecondsSinceEpoch}', 'idempotency_key': '$reservationId-checkout'}) as Map<String, dynamic>;
-            final ticket = result['ticket'] as Map<String, dynamic>?;
-            if (ticket?['credential'] != null && mounted) setState(() => savedQr = ticket!['credential'].toString());
-            show(result);
-          } catch (error) { show({'error': error.toString(), 'no_ticket_without_verified_payment': true}); } finally { if (mounted) setState(() => loading = false); }
-        }),
-        button('Cancel latest reservation', () async {
-          if (reservationId == null) return show({'info': 'No reservation id known; nothing invented.'});
-          await run(() => api.post('/v1/scheduled/bookings/$reservationId/cancel', {'reason': 'mobile customer request', 'refund': true}));
-        }),
-        button('Reissue latest ticket', () async { if (reservationId != null) await run(() => api.post('/v1/scheduled/bookings/$reservationId/reissue', {})); }),
-        if (savedQr != null) SizedBox(width: 240, height: 240, child: QrImageView(data: savedQr!)),
-      ]));
 
   Widget conductorPage() => SingleChildScrollView(child: Column(children: [
         button('Start test trip', () async {
