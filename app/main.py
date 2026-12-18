@@ -1505,10 +1505,26 @@ def financial_controls(currency: str = "PHP", include_raw: bool = False) -> dict
 
 # ---------- CEO chat assistant (read-only over live data) ----------
 
+def _executive_llm() -> Any:
+    """DeepSeek adapter when configured; None keeps the local rules engine."""
+    if os.getenv("BUS_FLEET_LLM_PROVIDER", "").strip().lower() != "deepseek":
+        return None
+    api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    if not api_key:
+        return None
+    from .llm import DeepSeekClient
+
+    return DeepSeekClient(
+        api_key=api_key,
+        model=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
+        base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+    )
+
+
 @app.post("/v1/executive/ask")
 def executive_ask(payload: ExecutiveAskIn, request: Request) -> dict[str, Any]:
     user = require_role(request, {"ceo", "executive", "fleet_manager", "finance", "auditor"})
-    result = ExecutiveAssistant(store).ask(payload.question)
+    result = ExecutiveAssistant(store, llm=_executive_llm()).ask(payload.question)
     store.audit(
         "executive.question_answered",
         actor=user,
@@ -1559,7 +1575,7 @@ def telegram_webhook(update: dict[str, Any], request: Request) -> dict[str, Any]
         raise HTTPException(status_code=403, detail="telegram_webhook_secret_invalid")
     token = os.getenv("TELEGRAM_BOT_TOKEN") or None
     allowed = {item.strip() for item in os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "").split(",") if item.strip()}
-    return TelegramBridge(store, token=token, allowed_chat_ids=allowed).handle_update(update)
+    return TelegramBridge(store, token=token, allowed_chat_ids=allowed, llm=_executive_llm()).handle_update(update)
 
 
 @app.get("/v1/channels/telegram/status")

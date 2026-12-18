@@ -26,8 +26,18 @@ def _today() -> str:
 class ExecutiveAssistant:
     """Evidence-bound question answering over read-only fleet data."""
 
-    def __init__(self, store: Store) -> None:
+    TOOL_DESCRIPTIONS = {
+        "routes_today": "Active trips, scheduled trips dated today and bus statuses.",
+        "revenue": "Recorded money: paid reservations, cash handovers and conductor remittances.",
+        "maintenance": "Component roster attention, overdue and safety-critical items, open work orders.",
+        "fleet": "Registered buses and their statuses.",
+        "bookings": "Reservations and their statuses.",
+        "finance": "Trial balance health, posted passenger revenue and reconciliation availability.",
+    }
+
+    def __init__(self, store: Store, llm: Any = None) -> None:
         self.store = store
+        self.llm = llm
         self.tools: dict[str, Callable[[], dict[str, Any]]] = {
             "routes_today": self.routes_today,
             "revenue": self.revenue,
@@ -167,6 +177,10 @@ class ExecutiveAssistant:
         question = (question or "").strip()
         if not question:
             raise ValueError("question required")
+        if self.llm is not None:
+            routed = self._ask_with_llm(question)
+            if routed is not None:
+                return routed
         intent = self.detect_intent(question)
         if intent == "help":
             return {
@@ -212,6 +226,52 @@ class ExecutiveAssistant:
             "read_only": True,
             "not_decisions": True,
             "suggestions": self._suggestions(intent),
+        }
+
+    def _ask_with_llm(self, question: str) -> dict[str, Any] | None:
+        """Route with the model, run the tools locally, phrase from their results only."""
+        try:
+            names = [name for name in (self.llm.route(question, self.TOOL_DESCRIPTIONS) or []) if name in self.tools]
+        except Exception:
+            return None
+        if not names:
+            return None
+        results: list[dict[str, Any]] = []
+        unknowns: list[str] = []
+        for name in names:
+            try:
+                results.append({"tool": name, **self.tools[name]()})
+            except Exception:
+                unknowns.append(f"source_unavailable: {name}")
+        if not results:
+            return None
+        try:
+            answer = self.llm.phrase(question, results)
+        except Exception:
+            answer = ""
+        lines = [line for item in results for line in item.get("lines", [])]
+        counts: dict[str, Any] = {}
+        for item in results:
+            counts.update(item.get("counts", {}))
+        sources = [source for item in results for source in item.get("raw_keys", [])]
+        return {
+            "question": question,
+            "intent": "+".join(item["tool"] for item in results),
+            "answer": answer or (lines[0] if lines else "Not recorded."),
+            "lines": lines,
+            "evidence": {
+                "tools": [f"read_only.{item['tool']}" for item in results],
+                "sources": sources,
+                "counts": counts,
+                "generated_at": _utc_now(),
+                "read_only": True,
+                "llm": str(getattr(self.llm, "model", "llm")),
+            },
+            "unknowns": unknowns,
+            "confidence": 0.9 if answer else 0.7,
+            "read_only": True,
+            "not_decisions": True,
+            "suggestions": self._suggestions(""),
         }
 
     def _suggestions(self, intent: str) -> list[str]:

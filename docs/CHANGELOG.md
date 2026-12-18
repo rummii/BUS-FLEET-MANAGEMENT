@@ -1,5 +1,12 @@
 # Changelog
 
+## DeepSeek LLM layer for the CEO assistant — 2026-12-18
+
+- New `app/llm.py` `DeepSeekClient` (OpenAI-compatible chat completions) used for two narrow jobs: routing a question to the read-only tool catalog and phrasing the answer from tool results only.
+- The model never receives database access; unknown tool names are discarded; the deterministic tool `lines` are always returned alongside the prose; provider failures fall back to the local rules engine.
+- Configuration: `BUS_FLEET_LLM_PROVIDER=deepseek`, `DEEPSEEK_API_KEY`, optional `DEEPSEEK_MODEL` (default `deepseek-chat`) and `DEEPSEEK_BASE_URL`. Applies to `/v1/executive/ask`, `/executive/` chat and the Telegram bot.
+- 9 new tests (fake LLM, tool-call parsing, env wiring); 92 automated tests passing; docs + contract validation gates pass.
+
 ## Telegram voice notes with local transcription — 2026-12-18
 
 - Voice notes and audio messages sent to the CEO assistant bot are downloaded from Telegram, transcribed locally with `faster-whisper` (CPU int8; `STT_MODEL` default `base`) and answered by the same read-only assistant. The reply echoes the transcript as `Heard: "<transcript>"`.

@@ -52,6 +52,7 @@ class TelegramBridge:
         send: Any = None,
         transcribe: Any = None,
         download_voice: Any = None,
+        llm: Any = None,
     ) -> None:
         self.store = store
         self.token = token or None
@@ -59,7 +60,7 @@ class TelegramBridge:
         self._send = send or self._send_via_api
         self._transcribe = transcribe or self._transcribe_local
         self._download_voice = download_voice or self._download_voice_via_api
-        self.assistant = ExecutiveAssistant(store)
+        self.assistant = ExecutiveAssistant(store, llm=llm)
 
     @property
     def live(self) -> bool:
