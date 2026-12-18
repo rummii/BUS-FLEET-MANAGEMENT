@@ -114,6 +114,26 @@ def test_voice_transcription_failure_is_honest(tmp_path: Path) -> None:
     assert "please type the question" in result["reply"]
 
 
+def test_decode_audio_returns_16khz_float_samples() -> None:
+    import io
+    import wave
+
+    import pytest
+
+    pytest.importorskip("av")
+    pytest.importorskip("numpy")
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16000)
+        wav.writeframes(b"\x00\x00" * 8000)  # 0.5 s of silence at 16 kHz
+    samples = TelegramBridge._decode_audio(buffer.getvalue())
+    assert len(samples) == 8000
+    assert str(samples.dtype) == "float32"
+
+
 def test_live_mode_requires_whitelisted_chat(tmp_path: Path) -> None:
     sent: list[tuple[str, str]] = []
     bridge = TelegramBridge(

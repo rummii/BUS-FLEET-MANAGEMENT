@@ -141,8 +141,31 @@ class TelegramBridge:
             raise RuntimeError("local speech-to-text is not installed") from error
         if _WHISPER_MODEL is None:
             _WHISPER_MODEL = WhisperModel(os.getenv("STT_MODEL", "base"), device="cpu", compute_type="int8")
-        segments, _info = _WHISPER_MODEL.transcribe(io.BytesIO(audio))
+        samples = self._decode_audio(audio)
+        segments, _info = _WHISPER_MODEL.transcribe(samples)
         return " ".join(segment.text.strip() for segment in segments).strip()
+
+    @staticmethod
+    def _decode_audio(audio: bytes) -> Any:
+        """Decode compressed audio to 16 kHz mono float32 samples.
+
+        Decoding here (instead of letting whisper call PyAV) keeps us working across
+        PyAV API changes such as the removed `metadata_errors` argument.
+        """
+        import av
+        import numpy as np
+
+        with av.open(io.BytesIO(audio), mode="r") as container:
+            stream = container.streams.audio[0]
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+            frames = []
+            for frame in container.decode(stream):
+                frames.extend(resampler.resample(frame))
+            frames.extend(resampler.resample(None))
+        if not frames:
+            return np.zeros(0, dtype=np.float32)
+        pcm = np.concatenate([frame.to_ndarray().reshape(-1) for frame in frames])
+        return pcm.astype(np.float32) / 32768.0
 
     # ---------- shared helpers ----------
 
