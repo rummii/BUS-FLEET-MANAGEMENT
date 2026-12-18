@@ -12,21 +12,23 @@ The bot holds no fleet data of its own and cannot approve, post, pay or modify a
    ```powershell
    $env:TELEGRAM_BOT_TOKEN = '<token from BotFather>'
    $env:TELEGRAM_ALLOWED_CHAT_IDS = '<your telegram chat id>'
-   $env:TELEGRAM_WEBHOOK_SECRET = '<a random secret>'   # optional but recommended
+   $env:TELEGRAM_POLLING = '1'   # recommended for the sandbox/local server
    ```
    Find your chat ID by messaging `@userinfobot`, or by reading the `chat.id` field of an
    incoming update. The whitelist is **required** in live mode: a public bot must never
    answer strangers with fleet data.
 3. **Restart the server** so it reads the environment.
-4. **Expose the server** with a public HTTPS URL (a Cloudflare quick tunnel works:
-   `cloudflared tunnel --url http://127.0.0.1:8000`).
-5. **Register the webhook** with Telegram:
-   ```powershell
-   curl.exe "https://api.telegram.org/bot$env:TELEGRAM_BOT_TOKEN/setWebhook" `
-     -d "url=https://<public-host>/v1/channels/telegram/webhook" `
-     -d "secret_token=$env:TELEGRAM_WEBHOOK_SECRET"
-   ```
-6. **Test:** send the bot `/start`, then ask "What is the status of routes today?".
+4. **Choose delivery:**
+   - **Long polling** (`TELEGRAM_POLLING=1`, recommended for the sandbox): the server asks
+     Telegram for updates. No public URL, webhook or tunnel is needed. On startup it
+     removes any existing webhook (Telegram rejects polling while one is set).
+   - **Webhook** (production): expose the server on public HTTPS and register it:
+     ```powershell
+     curl.exe "https://api.telegram.org/bot$env:TELEGRAM_BOT_TOKEN/setWebhook" `
+       -d "url=https://<public-host>/v1/channels/telegram/webhook" `
+       -d "secret_token=$env:TELEGRAM_WEBHOOK_SECRET"
+     ```
+5. **Test:** send the bot `/start`, then ask "What is the status of routes today?".
 
 ## Behavior
 

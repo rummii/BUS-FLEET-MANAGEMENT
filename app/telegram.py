@@ -221,3 +221,60 @@ class TelegramBridge:
         )
         with urllib.request.urlopen(request, timeout=10) as response:
             response.read()
+
+
+class TelegramPoller:
+    """Long-polling runner: fetches updates from Telegram and feeds the bridge.
+
+    Polling avoids needing a public webhook URL or tunnel, which is the reliable
+    choice for a local sandbox. A webhook and polling must not run at the same time
+    (Telegram rejects getUpdates while a webhook is set), so start() removes it.
+    """
+
+    def __init__(self, bridge: TelegramBridge, *, timeout: int = 25, fetch_updates: Any = None, delete_webhook: Any = None) -> None:
+        self.bridge = bridge
+        self.timeout = timeout
+        self.offset = 0
+        self._fetch = fetch_updates or self._fetch_via_api
+        self._delete_webhook = delete_webhook or self._delete_webhook_via_api
+
+    def _request(self, method: str, payload: dict[str, Any], timeout: int = 35) -> dict[str, Any]:
+        token = self.bridge.token
+        if not token:
+            raise RuntimeError("telegram token not configured")
+        request = urllib.request.Request(
+            f"https://api.telegram.org/bot{token}/{method}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def _fetch_via_api(self, offset: int, timeout: int) -> list[dict[str, Any]]:
+        data = self._request("getUpdates", {"offset": offset, "timeout": timeout}, timeout=timeout + 10)
+        return list(data.get("result") or [])
+
+    def _delete_webhook_via_api(self) -> None:
+        self._request("deleteWebhook", {})
+
+    def poll_once(self) -> list[dict[str, Any]]:
+        updates = self._fetch(self.offset, self.timeout)
+        handled = []
+        for update in updates:
+            self.offset = max(self.offset, int(update.get("update_id") or 0) + 1)
+            handled.append(self.bridge.handle_update(update))
+        return handled
+
+    def run_forever(self) -> None:
+        import time
+
+        try:
+            self._delete_webhook()
+        except Exception:
+            pass
+        while True:
+            try:
+                self.poll_once()
+            except Exception:
+                time.sleep(5)

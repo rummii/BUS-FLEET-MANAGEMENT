@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from .ai import LocalEvidenceBoundAI
 from .domain import detect_stopovers, utc_now
 from .executive import ExecutiveAssistant
-from .telegram import TelegramBridge
+from .telegram import TelegramBridge, TelegramPoller
 from .reporting import (
     build_financial_controls_report,
     build_fleet_efficiency_report,
@@ -1573,11 +1574,24 @@ def telegram_status() -> dict[str, Any]:
         "channel": "telegram",
         "configured": configured,
         "dry_run": not configured,
+        "polling_enabled": os.getenv("TELEGRAM_POLLING", "").strip().lower() in {"1", "true", "yes"},
         "allowed_chat_ids_configured": bool(os.getenv("TELEGRAM_ALLOWED_CHAT_IDS")),
         "webhook_secret_configured": bool(os.getenv("TELEGRAM_WEBHOOK_SECRET")),
         "webhook_path": "/v1/channels/telegram/webhook",
         "token_value_returned": False,
     }
+
+
+@app.on_event("startup")
+def start_telegram_poller() -> None:
+    """Long-poll Telegram when TELEGRAM_POLLING is on (no public URL needed)."""
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    if not token or os.getenv("TELEGRAM_POLLING", "").strip().lower() not in {"1", "true", "yes"}:
+        return
+    allowed = {item.strip() for item in os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "").split(",") if item.strip()}
+    bridge = TelegramBridge(store, token=token, allowed_chat_ids=allowed, llm=_executive_llm())
+    poller = TelegramPoller(bridge)
+    threading.Thread(target=poller.run_forever, daemon=True, name="telegram-poller").start()
 
 
 # ---------- events + replay + audit ----------

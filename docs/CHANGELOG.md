@@ -1,5 +1,11 @@
 # Changelog
 
+## Telegram long polling (no tunnel needed) — 2026-12-19
+
+- New `TelegramPoller` in `app/telegram.py`: with `TELEGRAM_POLLING=1` the server long-polls `getUpdates` and feeds the same bridge, so the bot works without a public webhook URL or tunnel. On startup it removes any existing webhook (Telegram rejects polling while one is set).
+- `docs/TELEGRAM.md` now recommends polling for the sandbox and keeps the webhook path for production.
+- Poll-loop unit test with an injected fetch; 95 automated tests passing.
+
 ## Free local LLM option (Ollama) for the CEO assistant — 2026-12-19
 
 - `app/llm.py` generalized from `DeepSeekClient` to `OpenAICompatibleClient` (alias kept): works with DeepSeek, Ollama or any OpenAI-compatible endpoint.

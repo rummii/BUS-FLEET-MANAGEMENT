@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 import app.main as main
 from app.store import Store
-from app.telegram import TelegramBridge
+from app.telegram import TelegramBridge, TelegramPoller
 
 
 def fresh_store(tmp_path: Path) -> Store:
@@ -179,3 +179,29 @@ def test_status_endpoint_never_returns_token(monkeypatch) -> None:
     assert body["dry_run"] is False
     assert body["token_value_returned"] is False
     assert "test-token-not-real" not in str(body)
+
+
+def test_poller_processes_updates_and_advances_offset(tmp_path: Path) -> None:
+    sent: list[tuple[str, str]] = []
+    bridge = TelegramBridge(
+        fresh_store(tmp_path),
+        token="test-token-not-real",
+        allowed_chat_ids={"555"},
+        send=lambda chat_id, text: sent.append((chat_id, text)),
+    )
+    updates = [update("What is the status of routes today?"), update("/start")]
+    updates[0]["update_id"] = 10
+    updates[1]["update_id"] = 11
+    calls: list[int] = []
+
+    def fetch(offset: int, timeout: int) -> list[dict]:
+        calls.append(offset)
+        return [item for item in updates if item["update_id"] >= offset]
+
+    poller = TelegramPoller(bridge, fetch_updates=fetch, delete_webhook=lambda: None)
+    handled = poller.poll_once()
+    assert len(handled) == 2
+    assert poller.offset == 12
+    assert poller.poll_once() == []
+    assert len(sent) == 2
+    assert calls == [0, 12]
