@@ -79,6 +79,22 @@ def test_llm_no_tools_falls_back_to_rules(tmp_path: Path) -> None:
     assert result["intent"] == "help"
 
 
+def test_llm_prose_cannot_claim_unsupported_status(tmp_path: Path) -> None:
+    store = fresh_store(tmp_path)
+    llm = FakeLLM(["maintenance"], "One component is overdue and needs replacement.")
+    result = ExecutiveAssistant(store, llm=llm).ask("maintenance?")
+    assert result["answer"] == result["lines"][0]
+    assert "overdue" not in result["answer"].lower().split("0 overdue")[0]
+
+
+def test_llm_prose_with_supported_language_is_kept(tmp_path: Path) -> None:
+    store = fresh_store(tmp_path)
+    store.register_vehicle(bus_number="GUARD-1", capacity=30)
+    llm = FakeLLM(["fleet"], "One bus is registered and available.")
+    result = ExecutiveAssistant(store, llm=llm).ask("how many buses")
+    assert result["answer"] == "One bus is registered and available."
+
+
 def test_llm_phrasing_failure_uses_first_deterministic_line(tmp_path: Path) -> None:
     store = fresh_store(tmp_path)
     store.register_vehicle(bus_number="LLM-2", capacity=30)

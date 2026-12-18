@@ -7,6 +7,7 @@ unknown ("Not recorded"), never zero and never invented.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -250,6 +251,7 @@ class ExecutiveAssistant:
         except Exception:
             answer = ""
         lines = [line for item in results for line in item.get("lines", [])]
+        answer = self._guard_answer(answer, lines)
         counts: dict[str, Any] = {}
         for item in results:
             counts.update(item.get("counts", {}))
@@ -273,6 +275,20 @@ class ExecutiveAssistant:
             "not_decisions": True,
             "suggestions": self._suggestions(""),
         }
+
+    _STATUS_WORDS = ("overdue", "paid", "approved", "completed", "released", "refunded")
+
+    def _guard_answer(self, answer: str, lines: list[str]) -> str:
+        """Reject prose that claims a status the deterministic data does not support."""
+        data = " ".join(lines).lower()
+        prose = answer.lower()
+        for word in self._STATUS_WORDS:
+            if not re.search(rf"\b{word}\b", prose):
+                continue
+            supported = re.search(rf"(?<!0 )(?<!no )\b{word}\b", data) is not None
+            if not supported:
+                return lines[0] if lines else "Not recorded."
+        return answer
 
     def _suggestions(self, intent: str) -> list[str]:
         base = ["What is the status of routes today?", "How much revenue did we record?", "Any overdue maintenance?"]
