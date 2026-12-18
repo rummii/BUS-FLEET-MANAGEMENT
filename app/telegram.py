@@ -12,10 +12,17 @@ Configuration (environment, never hard-coded):
                                 live mode (a public bot must never answer strangers)
     TELEGRAM_WEBHOOK_SECRET     optional secret token Telegram echoes in the
                                 X-Telegram-Bot-Api-Secret-Token header
+    STT_MODEL                   local whisper model for voice notes (default "base")
+
+Voice notes are downloaded from Telegram, transcribed locally (faster-whisper) and
+answered by the same assistant. The transcript is shown back to the sender. If speech
+to text is unavailable the bridge says so honestly instead of guessing.
 """
 from __future__ import annotations
 
+import io
 import json
+import os
 import urllib.request
 from typing import Any
 
@@ -29,8 +36,10 @@ HELP_TEXT = (
     "  How much revenue did we record?\n"
     "  Any overdue maintenance?\n"
     "  Are the books balanced?\n"
-    "Answers are read-only and come from live data; unknown stays unknown."
+    "You can type or send a voice note. Answers are read-only and come from live data; unknown stays unknown."
 )
+
+_WHISPER_MODEL: Any = None
 
 
 class TelegramBridge:
@@ -41,11 +50,15 @@ class TelegramBridge:
         token: str | None = None,
         allowed_chat_ids: set[str] | None = None,
         send: Any = None,
+        transcribe: Any = None,
+        download_voice: Any = None,
     ) -> None:
         self.store = store
         self.token = token or None
         self.allowed_chat_ids = allowed_chat_ids or set()
         self._send = send or self._send_via_api
+        self._transcribe = transcribe or self._transcribe_local
+        self._download_voice = download_voice or self._download_voice_via_api
         self.assistant = ExecutiveAssistant(store)
 
     @property
@@ -61,32 +74,90 @@ class TelegramBridge:
         if self.live and chat_id not in self.allowed_chat_ids:
             return {"ok": True, "ignored": True, "reason": "chat_not_allowed", "chat_id": chat_id}
 
-        if message.get("voice") or message.get("audio"):
-            reply = "Voice messages are not transcribed yet. Please type the question; the answer stays read-only."
-            return self._reply(chat_id, reply, sent=self.live)
+        voice = message.get("voice") or message.get("audio")
+        if voice:
+            return self._handle_voice(chat_id, voice)
 
         text = str(message.get("text") or "").strip()
         if not text:
-            reply = "I can only read text messages for now."
+            reply = "I can only read text messages and voice notes for now."
             return self._reply(chat_id, reply, sent=self.live)
 
         if text.startswith("/start") or text.startswith("/help"):
             return self._reply(chat_id, HELP_TEXT, sent=self.live)
 
         result = self.assistant.ask(text[:500])
+        self._audit(chat_id, result, text, channel="telegram")
+        return self._reply(chat_id, self._format_reply(result), sent=self.live, intent=result["intent"])
+
+    # ---------- voice ----------
+
+    def _handle_voice(self, chat_id: str, voice: dict[str, Any]) -> dict[str, Any]:
+        if not self.live:
+            reply = "Voice notes need the live Telegram connection to download the audio; in dry run please type the question."
+            return self._reply(chat_id, reply, sent=False)
+        file_id = str(voice.get("file_id") or "")
+        if not file_id:
+            return self._reply(chat_id, "The voice note has no file id; nothing was transcribed.", sent=True)
+        try:
+            audio = self._download_voice(file_id)
+            transcript = str(self._transcribe(audio)).strip()
+        except Exception as error:  # honest failure; never invent a transcript
+            return self._reply(
+                chat_id,
+                f"Voice transcription failed ({type(error).__name__}); please type the question.",
+                sent=True,
+            )
+        if not transcript:
+            return self._reply(chat_id, "The voice note could not be transcribed clearly; please type the question.", sent=True)
+        result = self.assistant.ask(transcript[:500])
+        self._audit(chat_id, result, transcript, channel="telegram_voice")
+        reply = 'Heard: "' + transcript + '"\n\n' + self._format_reply(result)
+        return self._reply(chat_id, reply, sent=True, intent=result["intent"])
+
+    def _download_voice_via_api(self, file_id: str) -> bytes:
+        if not self.token:
+            raise RuntimeError("telegram token not configured")
+        payload = json.dumps({"file_id": file_id}).encode("utf-8")
+        request = urllib.request.Request(
+            f"https://api.telegram.org/bot{self.token}/getFile",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=15) as response:
+            info = json.loads(response.read().decode("utf-8"))
+        file_path = (info.get("result") or {}).get("file_path")
+        if not file_path:
+            raise RuntimeError("telegram file path missing")
+        with urllib.request.urlopen(f"https://api.telegram.org/file/bot{self.token}/{file_path}", timeout=30) as audio:
+            return audio.read()
+
+    def _transcribe_local(self, audio: bytes) -> str:
+        global _WHISPER_MODEL
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError as error:
+            raise RuntimeError("local speech-to-text is not installed") from error
+        if _WHISPER_MODEL is None:
+            _WHISPER_MODEL = WhisperModel(os.getenv("STT_MODEL", "base"), device="cpu", compute_type="int8")
+        segments, _info = _WHISPER_MODEL.transcribe(io.BytesIO(audio))
+        return " ".join(segment.text.strip() for segment in segments).strip()
+
+    # ---------- shared helpers ----------
+
+    def _audit(self, chat_id: str, result: dict[str, Any], question: str, *, channel: str) -> None:
         self.store.audit(
             "executive.question_answered",
             actor=f"telegram:{chat_id}",
             payload={
-                "channel": "telegram",
+                "channel": channel,
                 "intent": result["intent"],
-                "question": text[:300],
+                "question": question[:300],
                 "tools": result["evidence"]["tools"],
                 "read_only": True,
             },
         )
-        reply = self._format_reply(result)
-        return self._reply(chat_id, reply, sent=self.live, intent=result["intent"])
 
     def _format_reply(self, result: dict[str, Any]) -> str:
         lines = [str(result.get("answer") or "Not recorded.")]

@@ -45,7 +45,7 @@ def test_start_command_returns_help(tmp_path: Path) -> None:
     assert result["sent"] is False
 
 
-def test_voice_message_answered_honestly(tmp_path: Path) -> None:
+def test_voice_message_answered_honestly_in_dry_run(tmp_path: Path) -> None:
     message = {
         "update_id": 2,
         "message": {
@@ -56,7 +56,62 @@ def test_voice_message_answered_honestly(tmp_path: Path) -> None:
         },
     }
     result = TelegramBridge(fresh_store(tmp_path)).handle_update(message)
-    assert "not transcribed yet" in result["reply"]
+    assert "dry run" in result["reply"]
+
+
+def test_voice_note_transcribed_and_answered(tmp_path: Path) -> None:
+    store = fresh_store(tmp_path)
+    sent: list[tuple[str, str]] = []
+    bridge = TelegramBridge(
+        store,
+        token="test-token-not-real",
+        allowed_chat_ids={"555"},
+        send=lambda chat_id, text: sent.append((chat_id, text)),
+        download_voice=lambda file_id: b"fake-ogg-bytes",
+        transcribe=lambda audio: "What is the status of routes today?",
+    )
+    message = {
+        "update_id": 3,
+        "message": {
+            "message_id": 3,
+            "chat": {"id": 555, "type": "private"},
+            "date": 1,
+            "voice": {"file_id": "abc", "duration": 3},
+        },
+    }
+    result = bridge.handle_update(message)
+    assert result["sent"] is True
+    assert result["intent"] == "routes_today"
+    assert 'Heard: "What is the status of routes today?"' in result["reply"]
+    assert sent and "active trip" in sent[0][1]
+    events = store.events(event_type="executive.question_answered")
+    assert events and events[0]["payload"]["channel"] == "telegram_voice"
+
+
+def test_voice_transcription_failure_is_honest(tmp_path: Path) -> None:
+    def broken(_audio: bytes) -> str:
+        raise RuntimeError("model unavailable")
+
+    bridge = TelegramBridge(
+        fresh_store(tmp_path),
+        token="test-token-not-real",
+        allowed_chat_ids={"555"},
+        send=lambda chat_id, text: None,
+        download_voice=lambda file_id: b"fake-ogg-bytes",
+        transcribe=broken,
+    )
+    message = {
+        "update_id": 4,
+        "message": {
+            "message_id": 4,
+            "chat": {"id": 555, "type": "private"},
+            "date": 1,
+            "voice": {"file_id": "abc", "duration": 3},
+        },
+    }
+    result = bridge.handle_update(message)
+    assert "Voice transcription failed" in result["reply"]
+    assert "please type the question" in result["reply"]
 
 
 def test_live_mode_requires_whitelisted_chat(tmp_path: Path) -> None:

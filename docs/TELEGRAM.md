@@ -34,9 +34,21 @@ The bot holds no fleet data of its own and cannot approve, post, pay or modify a
 | --- | --- |
 | `/start` or `/help` | Capability summary and example questions |
 | Text question | Same answer as `/v1/executive/ask`, with sources and unknowns |
-| Voice note | Honest "not transcribed yet" until an STT provider is added |
-| Photo/sticker | "I can only read text messages for now." |
+| Voice note | Transcribed locally (faster-whisper), transcript echoed back, then answered |
+| Photo/sticker | "I can only read text messages and voice notes for now." |
 | Chat not in whitelist | Ignored (no reply, no data) |
+
+## Voice notes
+
+Voice notes are downloaded from Telegram, transcribed on the server with
+`faster-whisper` (CPU, int8) and answered by the same assistant. The reply starts with
+`Heard: "<transcript>"` so the sender can confirm what was understood.
+
+- Install once: `python -m pip install faster-whisper` (optional; without it the bot honestly says voice is unavailable).
+- Model: `STT_MODEL` environment variable (default `base`; `tiny` is faster, `small` more accurate).
+- The first voice note downloads the model (~145 MB for `base`) from Hugging Face; later notes are fast.
+- Voice requires live mode (a bot token) because the audio must be downloaded from Telegram.
+- If transcription fails or is unclear the bot says so and asks for text; it never invents a transcript.
 
 ## Without a token (dry run)
 

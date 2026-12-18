@@ -1,5 +1,12 @@
 # Changelog
 
+## Telegram voice notes with local transcription — 2026-12-18
+
+- Voice notes and audio messages sent to the CEO assistant bot are downloaded from Telegram, transcribed locally with `faster-whisper` (CPU int8; `STT_MODEL` default `base`) and answered by the same read-only assistant. The reply echoes the transcript as `Heard: "<transcript>"`.
+- Honest failure: if transcription is unavailable or unclear the bot says so and asks for text; it never invents a transcript.
+- Voice requires live mode (bot token) because the audio must be downloaded; dry-run explains that instead of guessing.
+- `docs/TELEGRAM.md` documents the voice pipeline and model choice. 2 new tests; 83 automated tests passing; docs + contract validation gates pass.
+
 ## Telegram channel for the CEO assistant — 2026-12-18
 
 - New `POST /v1/channels/telegram/webhook`: Telegram updates are answered by the same read-only `ExecutiveAssistant` as `/v1/executive/ask`, with chat-ID whitelisting in live mode, optional `X-Telegram-Bot-Api-Secret-Token` verification, dry-run mode when no bot token is configured, and audit of every question (`executive.question_answered`, actor `telegram:<chat_id>`).
