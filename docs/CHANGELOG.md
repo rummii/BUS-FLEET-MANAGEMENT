@@ -1,5 +1,13 @@
 # Changelog
 
+## Telegram channel for the CEO assistant — 2026-12-18
+
+- New `POST /v1/channels/telegram/webhook`: Telegram updates are answered by the same read-only `ExecutiveAssistant` as `/v1/executive/ask`, with chat-ID whitelisting in live mode, optional `X-Telegram-Bot-Api-Secret-Token` verification, dry-run mode when no bot token is configured, and audit of every question (`executive.question_answered`, actor `telegram:<chat_id>`).
+- New `GET /v1/channels/telegram/status`: reports configuration state without returning the token.
+- Voice notes answered honestly as "not transcribed yet"; non-text messages declined; `/start` and `/help` return capabilities.
+- New `docs/TELEGRAM.md` setup guide (BotFather, environment variables, webhook registration, troubleshooting, security notes).
+- 6 new tests; 81 automated tests passing; docs + contract validation gates pass.
+
 ## CEO chat assistant (read-only over live data) — 2026-12-18
 
 - New `POST /v1/executive/ask`: a question is matched to a fixed catalog of read-only tools (`routes_today`, `revenue`, `maintenance`, `fleet`, `bookings`, `finance`) and answered only from what those deterministic queries return, with `evidence` (tools, sources, counts, generated_at), `unknowns`, `confidence` and follow-up `suggestions`. No free-form SQL, no writes, no approvals.

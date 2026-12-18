@@ -27,6 +27,7 @@ CUSTOMER_BOOKING.md
 MOBILE.md
 CONDUCTOR_APP.md
 MAINTENANCE_TABLET.md
+TELEGRAM.md
 packages/contracts/openapi.json
 packages/contracts/event-envelope.schema.json
 packages/contracts/event-catalog.json

@@ -12,6 +12,8 @@ from fastapi.staticfiles import StaticFiles
 from .ai import LocalEvidenceBoundAI
 from .domain import detect_stopovers, utc_now
 from .executive import ExecutiveAssistant
+from .telegram import TelegramBridge
+from .messaging import TelegramChannel
 from .reporting import (
     build_financial_controls_report,
     build_fleet_efficiency_report,
@@ -1518,6 +1520,60 @@ def executive_ask(payload: ExecutiveAskIn, request: Request) -> dict[str, Any]:
         },
     )
     return result
+
+
+# ---------- messaging channels (sandbox adapters for the CEO assistant) ----------
+
+@app.get("/v1/messaging/telegram/contract")
+def telegram_contract() -> dict[str, Any]:
+    return {
+        "channel": "telegram",
+        "sandbox": True,
+        "webhook": "POST /v1/messaging/telegram/webhook",
+        "secret_header": "X-Telegram-Bot-Api-Secret-Token",
+        "configured": bool(os.environ.get("BUS_FLEET_TELEGRAM_TOKEN")),
+        "role_source": "BUS_FLEET_TELEGRAM_ROLES (JSON user id -> role) or BUS_FLEET_TELEGRAM_DEFAULT_ROLE",
+        "assistant": "/v1/executive/ask",
+        "read_only": True,
+        "production_required": [
+            "verified identity linking",
+            "signed webhook secret",
+            "rate limit",
+            "retention policy",
+        ],
+    }
+
+
+@app.post("/v1/messaging/telegram/webhook")
+def telegram_webhook(update: dict[str, Any], request: Request) -> dict[str, Any]:
+    expected = os.environ.get("BUS_FLEET_TELEGRAM_SECRET")
+    if expected and request.headers.get("x-telegram-bot-api-secret-token") != expected:
+        raise HTTPException(status_code=403, detail="invalid_webhook_secret")
+    return TelegramChannel(store).handle_update(update)
+
+
+@app.post("/v1/channels/telegram/webhook")
+def telegram_webhook(update: dict[str, Any], request: Request) -> dict[str, Any]:
+    secret = os.getenv("TELEGRAM_WEBHOOK_SECRET")
+    if secret and request.headers.get("x-telegram-bot-api-secret-token") != secret:
+        raise HTTPException(status_code=403, detail="telegram_webhook_secret_invalid")
+    token = os.getenv("TELEGRAM_BOT_TOKEN") or None
+    allowed = {item.strip() for item in os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "").split(",") if item.strip()}
+    return TelegramBridge(store, token=token, allowed_chat_ids=allowed).handle_update(update)
+
+
+@app.get("/v1/channels/telegram/status")
+def telegram_status() -> dict[str, Any]:
+    configured = bool(os.getenv("TELEGRAM_BOT_TOKEN"))
+    return {
+        "channel": "telegram",
+        "configured": configured,
+        "dry_run": not configured,
+        "allowed_chat_ids_configured": bool(os.getenv("TELEGRAM_ALLOWED_CHAT_IDS")),
+        "webhook_secret_configured": bool(os.getenv("TELEGRAM_WEBHOOK_SECRET")),
+        "webhook_path": "/v1/channels/telegram/webhook",
+        "token_value_returned": False,
+    }
 
 
 # ---------- events + replay + audit ----------
