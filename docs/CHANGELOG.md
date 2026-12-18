@@ -1,5 +1,13 @@
 # Changelog
 
+## CEO chat assistant (read-only over live data) — 2026-12-18
+
+- New `POST /v1/executive/ask`: a question is matched to a fixed catalog of read-only tools (`routes_today`, `revenue`, `maintenance`, `fleet`, `bookings`, `finance`) and answered only from what those deterministic queries return, with `evidence` (tools, sources, counts, generated_at), `unknowns`, `confidence` and follow-up `suggestions`. No free-form SQL, no writes, no approvals.
+- Role-gated (`ceo`, `executive`, `fleet_manager`, `finance`, `auditor`) and every question is audited as `executive.question_answered`.
+- New standalone chat app `apps/executive` served at `/executive/`: chat bubbles, suggested questions, text input, browser voice input (Speech API) and read-aloud replies. Channel-agnostic endpoint so Telegram/WhatsApp bridges can reuse it.
+- Honesty rules kept: unrecorded data reads "Not recorded", never zero; unrecognized questions return a low-confidence help answer instead of guessing.
+- 7 new tests; 75 automated tests passing; docs + contract validation gates pass.
+
 ## Condition-based maintenance plan + reminders — 2026-12-16
 
 - New `vehicle_maintenance_plan` table: onboarding record with bus type, current odometer/engine hours, last service details, and service intervals (oil change, service, tire rotation, brake inspection, full inspection). Next due km computed from current odometer + interval.

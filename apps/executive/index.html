@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="description" content="Standalone CEO chat assistant for fleet operations. Ask about routes, revenue, maintenance and finance. Sandbox only.">
+  <title>CEO Assistant · Fleet Chat</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="chat-header">
+    <div>
+      <h1>Fleet CEO Assistant</h1>
+      <p>Ask about operations, revenue, maintenance or finance. Answers come from live data with read-only tools.</p>
+    </div>
+    <span class="badge" title="Sandbox roles are header-based; production requires OIDC">Sandbox · read-only</span>
+  </header>
+
+  <main id="chat-log" class="chat-log" aria-live="polite">
+    <article class="bubble assistant">
+      <p class="bubble-text">Good day. I can check routes today, revenue, maintenance, buses, bookings and the books. What would you like to know?</p>
+      <div class="suggestions">
+        <button type="button" class="chip" data-question="What is the status of routes today?">What is the status of routes today?</button>
+        <button type="button" class="chip" data-question="How much revenue did we record?">How much revenue did we record?</button>
+        <button type="button" class="chip" data-question="Any overdue maintenance?">Any overdue maintenance?</button>
+        <button type="button" class="chip" data-question="Are the books balanced?">Are the books balanced?</button>
+      </div>
+    </article>
+  </main>
+
+  <form id="chat-form" class="chat-input" autocomplete="off">
+    <button id="mic" type="button" class="icon-btn" aria-label="Ask by voice" title="Ask by voice">🎙</button>
+    <input id="question" name="question" type="text" required maxlength="500" placeholder="e.g. What is the status of routes today?" aria-label="Question">
+    <button type="submit" class="send-btn">Send</button>
+  </form>
+  <p id="voice-note" class="voice-note" hidden>Voice input is not supported in this browser; typing works everywhere.</p>
+
+  <script src="app.js"></script>
+</body>
+</html>

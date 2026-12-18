@@ -909,3 +909,7 @@ class ServiceReminderUpdateIn(BaseModel):
 class MaintenanceScheduleReportIn(BaseModel):
     plan_id: str
     currency: str = "PHP"
+
+
+class ExecutiveAskIn(BaseModel):
+    question: str = Field(min_length=1, max_length=500)

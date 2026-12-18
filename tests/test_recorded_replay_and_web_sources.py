@@ -130,16 +130,18 @@ def test_customer_booking_reference_style_and_query_params() -> None:
 def test_mobile_flutter_scaffold_covers_customer_conductor_tracking_maintenance_and_no_production() -> None:
     mobile = (ROOT / "apps" / "mobile").resolve()
     main = (mobile / "lib" / "main.dart").read_text()
+    booking = (mobile / "lib" / "customer_booking.dart").read_text()
     api = (mobile / "lib" / "api_service.dart").read_text()
     pubspec = (mobile / "pubspec.yaml").read_text()
     readme = (mobile / "README.md").read_text()
     assert "Customer" in main and "Conductor" in main and "Track" in main and "Maintenance" in main
     assert "Geolocator" in main
     assert "MobileScanner" in main
-    assert "QrImageView" in main
+    assert "QrImageView" in main or "QrImageView" in booking
     assert "revenue" in main.lower()
     assert "Electronic Head Count" in readme
     assert "X-Role" in api
     assert "qr_flutter" in pubspec
-    assert "not built/tested" in readme.lower()
+    assert "validated" in readme.lower()
+    assert "not yet run on a device" in readme.lower()
     assert "production secrets" in readme.lower() or "no production secrets" in readme.lower()

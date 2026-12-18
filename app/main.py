@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .ai import LocalEvidenceBoundAI
 from .domain import detect_stopovers, utc_now
+from .executive import ExecutiveAssistant
 from .reporting import (
     build_financial_controls_report,
     build_fleet_efficiency_report,
@@ -1500,6 +1501,25 @@ def financial_controls(currency: str = "PHP", include_raw: bool = False) -> dict
     return build_financial_controls_report(controls, currency=currency, include_raw=include_raw)
 
 
+# ---------- CEO chat assistant (read-only over live data) ----------
+
+@app.post("/v1/executive/ask")
+def executive_ask(payload: ExecutiveAskIn, request: Request) -> dict[str, Any]:
+    user = require_role(request, {"ceo", "executive", "fleet_manager", "finance", "auditor"})
+    result = ExecutiveAssistant(store).ask(payload.question)
+    store.audit(
+        "executive.question_answered",
+        actor=user,
+        payload={
+            "intent": result["intent"],
+            "question": payload.question[:300],
+            "tools": result["evidence"]["tools"],
+            "read_only": True,
+        },
+    )
+    return result
+
+
 # ---------- events + replay + audit ----------
 
 @app.get("/v1/events")
@@ -1820,7 +1840,7 @@ def schedule_work_order(work_order_id: str, request: Request) -> dict[str, Any]:
 
 # ---------- static separate applications ----------
 
-for app_name, mount_path in [("customer", "/customer"), ("conductor", "/conductor"), ("maintenance", "/maintenance"), ("admin", "/admin")]:
+for app_name, mount_path in [("customer", "/customer"), ("conductor", "/conductor"), ("maintenance", "/maintenance"), ("admin", "/admin"), ("executive", "/executive")]:
     directory = APP_ROOT / "apps" / app_name
     directory.mkdir(parents=True, exist_ok=True)
     app.mount(mount_path, StaticFiles(directory=directory, html=True), name=app_name)
