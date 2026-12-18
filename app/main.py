@@ -13,7 +13,6 @@ from .ai import LocalEvidenceBoundAI
 from .domain import detect_stopovers, utc_now
 from .executive import ExecutiveAssistant
 from .telegram import TelegramBridge
-from .messaging import TelegramChannel
 from .reporting import (
     build_financial_controls_report,
     build_fleet_efficiency_report,
@@ -1539,34 +1538,6 @@ def executive_ask(payload: ExecutiveAskIn, request: Request) -> dict[str, Any]:
 
 
 # ---------- messaging channels (sandbox adapters for the CEO assistant) ----------
-
-@app.get("/v1/messaging/telegram/contract")
-def telegram_contract() -> dict[str, Any]:
-    return {
-        "channel": "telegram",
-        "sandbox": True,
-        "webhook": "POST /v1/messaging/telegram/webhook",
-        "secret_header": "X-Telegram-Bot-Api-Secret-Token",
-        "configured": bool(os.environ.get("BUS_FLEET_TELEGRAM_TOKEN")),
-        "role_source": "BUS_FLEET_TELEGRAM_ROLES (JSON user id -> role) or BUS_FLEET_TELEGRAM_DEFAULT_ROLE",
-        "assistant": "/v1/executive/ask",
-        "read_only": True,
-        "production_required": [
-            "verified identity linking",
-            "signed webhook secret",
-            "rate limit",
-            "retention policy",
-        ],
-    }
-
-
-@app.post("/v1/messaging/telegram/webhook")
-def telegram_webhook(update: dict[str, Any], request: Request) -> dict[str, Any]:
-    expected = os.environ.get("BUS_FLEET_TELEGRAM_SECRET")
-    if expected and request.headers.get("x-telegram-bot-api-secret-token") != expected:
-        raise HTTPException(status_code=403, detail="invalid_webhook_secret")
-    return TelegramChannel(store).handle_update(update)
-
 
 @app.post("/v1/channels/telegram/webhook")
 def telegram_webhook(update: dict[str, Any], request: Request) -> dict[str, Any]:
