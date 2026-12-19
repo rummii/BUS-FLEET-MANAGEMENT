@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
 import 'api_service.dart';
@@ -7,7 +8,8 @@ import 'api_service.dart';
 /// Customer-facing live bus map, scoped to one selected route so it stays readable.
 ///
 /// Only buses with a recorded GPS fix are drawn; a bus without one is reported as
-/// unknown instead of being placed at an invented point.
+/// unknown instead of being placed at an invented point. The customer's own position
+/// is shown only after the device grants location permission.
 class BusMapPage extends StatefulWidget {
   const BusMapPage({super.key, required this.api});
 
@@ -19,10 +21,14 @@ class BusMapPage extends StatefulWidget {
 
 class _BusMapPageState extends State<BusMapPage> {
   static const _defaultCenter = LatLng(14.6, 121.0); // Philippines
+  static const _distance = Distance();
   final MapController _map = MapController();
   List<Map<String, dynamic>> _routes = [];
   String? _routeId;
   Map<String, dynamic>? _live;
+  LatLng? _myPosition;
+  String _locationNote = '';
+  bool _locating = false;
   bool _loading = false;
   String _error = '';
 
@@ -67,6 +73,48 @@ class _BusMapPageState extends State<BusMapPage> {
     }
   }
 
+  Future<void> _locateMe() async {
+    setState(() {
+      _locationNote = 'Reading device location…';
+      _locating = true;
+    });
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        setState(() => _locationNote = 'Location services are off; no position is shown.');
+        return;
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) {
+        setState(() => _locationNote = 'Location permission denied; no position is shown.');
+        return;
+      }
+      Position? position;
+      var stale = false;
+      try {
+        position = await Geolocator.getCurrentPosition().timeout(const Duration(seconds: 15));
+      } catch (_) {
+        position = await Geolocator.getLastKnownPosition();
+        stale = position != null;
+        if (position == null) rethrow;
+      }
+      if (!mounted) return;
+      setState(() {
+        _myPosition = LatLng(position!.latitude, position.longitude);
+        _locationNote = stale ? 'Showing the last known position; a fresh GPS fix was not available.' : '';
+      });
+      _fitToBuses();
+    } catch (error) {
+      if (mounted) {
+        setState(() => _locationNote = 'Could not read your location (${error.toString().split(':').first}).');
+      }
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
   String _clean(Object error) => error.toString().replaceFirst('Exception: ', '');
 
   List<Map<String, dynamic>> get _locatedBuses {
@@ -78,13 +126,25 @@ class _BusMapPageState extends State<BusMapPage> {
         .toList();
   }
 
+  LatLng _busPoint(Map<String, dynamic> bus) {
+    final location = bus['location'] as Map;
+    return LatLng((location['latitude'] as num).toDouble(), (location['longitude'] as num).toDouble());
+  }
+
+  double? _distanceTo(Map<String, dynamic> bus) {
+    final me = _myPosition;
+    if (me == null || bus['location'] == null) return null;
+    return _distance(me, _busPoint(bus));
+  }
+
+  String _formatDistance(double meters) {
+    if (meters < 1000) return '${meters.round()} m';
+    return '${(meters / 1000).toStringAsFixed(1)} km';
+  }
+
   void _fitToBuses() {
-    final points = _locatedBuses
-        .map((bus) => LatLng(
-              ((bus['location'] as Map)['latitude'] as num).toDouble(),
-              ((bus['location'] as Map)['longitude'] as num).toDouble(),
-            ))
-        .toList();
+    final points = _locatedBuses.map(_busPoint).toList();
+    if (_myPosition != null) points.add(_myPosition!);
     if (points.isEmpty) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || points.isEmpty) return;
@@ -102,19 +162,30 @@ class _BusMapPageState extends State<BusMapPage> {
     final busCount = (live?['bus_count'] as num?)?.toInt() ?? 0;
     final located = (live?['located_count'] as num?)?.toInt() ?? 0;
     final unknowns = (live?['unknowns'] as List?) ?? [];
-    final markers = _locatedBuses.map((bus) {
-      final location = bus['location'] as Map;
-      final label = '${bus['bus_number'] ?? bus['vehicle_id']} · ${bus['route_name'] ?? ''}';
-      return Marker(
-        point: LatLng((location['latitude'] as num).toDouble(), (location['longitude'] as num).toDouble()),
-        width: 46,
-        height: 46,
-        child: Tooltip(
-          message: label,
-          child: const Icon(Icons.directions_bus, size: 40, color: Color(0xFF175CD3)),
+    final me = _myPosition;
+    final buses = _locatedBuses;
+    final markers = <Marker>[
+      for (final bus in buses)
+        Marker(
+          point: _busPoint(bus),
+          width: 46,
+          height: 46,
+          child: Tooltip(
+            message: '${bus['bus_number'] ?? bus['vehicle_id']} · ${bus['route_name'] ?? ''}',
+            child: const Icon(Icons.directions_bus, size: 40, color: Color(0xFF175CD3)),
+          ),
         ),
-      );
-    }).toList();
+      if (me != null)
+        Marker(
+          point: me,
+          width: 34,
+          height: 34,
+          child: const Tooltip(
+            message: 'Your location',
+            child: Icon(Icons.my_location, size: 30, color: Color(0xFFD92D20)),
+          ),
+        ),
+    ];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -144,8 +215,7 @@ class _BusMapPageState extends State<BusMapPage> {
           ),
         ),
         const SizedBox(height: 6),
-        if (_error.isNotEmpty)
-          Text(_error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        if (_error.isNotEmpty) Text(_error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
         Text(
           live == null
               ? 'Select a route to see its buses.'
@@ -165,27 +235,56 @@ class _BusMapPageState extends State<BusMapPage> {
                   urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                   userAgentPackageName: 'com.sandbox.bus_fleet_prototype',
                 ),
+                if (me != null)
+                  PolylineLayer(
+                    polylines: [
+                      for (final bus in buses)
+                        Polyline(points: [me, _busPoint(bus)], strokeWidth: 1.5, color: const Color(0x66000000)),
+                    ],
+                  ),
                 MarkerLayer(markers: markers),
                 SimpleAttributionLayer.singleLink(text: 'OpenStreetMap contributors'),
               ],
             ),
           ),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 4),
+        if (me != null)
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              for (final bus in {for (final bus in buses) bus['vehicle_id']: bus}.values)
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(
+                    '${bus['bus_number'] ?? bus['vehicle_id']} · ${_distanceTo(bus) == null ? 'distance not recorded' : _formatDistance(_distanceTo(bus)!)} away',
+                  ),
+                ),
+            ],
+          ),
+        if (_locationNote.isNotEmpty)
+          Text(_locationNote, style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12)),
         Row(
           children: [
-            Expanded(
-              child: Text(
-                'Locations are recorded GPS only; a bus without a fix is not placed on the map.',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
+            TextButton.icon(
+              onPressed: _loading || _locating ? null : _locateMe,
+              icon: _locating
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : Icon(me == null ? Icons.my_location : Icons.gps_fixed),
+              label: Text(_locating ? 'Locating…' : me == null ? 'Show my location' : 'Update my location'),
             ),
+            const Spacer(),
             IconButton(
               onPressed: _loading ? null : _loadLive,
               icon: const Icon(Icons.refresh),
               tooltip: 'Refresh live buses',
             ),
           ],
+        ),
+        Text(
+          'Bus positions are recorded GPS only; a bus without a fix is not placed on the map. Your position is only used on this device view.',
+          style: Theme.of(context).textTheme.bodySmall,
         ),
       ],
     );
