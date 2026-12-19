@@ -4,6 +4,7 @@
 
 - Flutter Map tab: "Show my location" reads the device position (permission-aware, 15 s timeout with last-known fallback) and draws the customer marker plus lines and distance chips to each bus on the selected route. A denied permission, disabled location service or missing fix is stated honestly; no position is invented and the position stays on the device view.
 - Distance chips are deduplicated per vehicle. Flutter analyze clean (info-level only); 4 widget tests passing.
+- Nearest-bus summary with distance and ETA: the ETA uses the bus's recorded speed when available, otherwise a clearly labelled 40 km/h assumed average; the footnote states the ETA is a straight-line estimate, not a promise.
 
 ## Customer live bus map (route-scoped) — 2026-12-20
 

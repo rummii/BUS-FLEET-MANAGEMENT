@@ -22,6 +22,8 @@ class BusMapPage extends StatefulWidget {
 class _BusMapPageState extends State<BusMapPage> {
   static const _defaultCenter = LatLng(14.6, 121.0); // Philippines
   static const _distance = Distance();
+  // Labelled assumption only: used when the bus has no recorded speed.
+  static const double _assumedAverageMps = 40 * 1000 / 3600;
   final MapController _map = MapController();
   List<Map<String, dynamic>> _routes = [];
   String? _routeId;
@@ -142,6 +144,37 @@ class _BusMapPageState extends State<BusMapPage> {
     return '${(meters / 1000).toStringAsFixed(1)} km';
   }
 
+  Map<String, dynamic>? _nearestLocatedBus() {
+    if (_myPosition == null) return null;
+    Map<String, dynamic>? nearest;
+    double? best;
+    for (final bus in _locatedBuses) {
+      final meters = _distanceTo(bus);
+      if (meters == null) continue;
+      if (best == null || meters < best) {
+        best = meters;
+        nearest = bus;
+      }
+    }
+    return nearest;
+  }
+
+  String _etaLabel(Map<String, dynamic> bus) {
+    final meters = _distanceTo(bus);
+    if (meters == null) return 'ETA not recorded';
+    final speed = ((bus['location'] as Map)['speed_meters_per_second'] as num?)?.toDouble();
+    final recorded = speed != null && speed > 1;
+    final mps = recorded ? speed : _assumedAverageMps;
+    final minutes = meters / mps / 60;
+    final eta = minutes < 1
+        ? '<1 min'
+        : minutes < 120
+            ? '${minutes.round()} min'
+            : '${(minutes / 60).toStringAsFixed(1)} h';
+    final basis = recorded ? '${(speed * 3.6).round()} km/h recorded speed' : '40 km/h assumed average';
+    return 'ETA ≈ $eta ($basis)';
+  }
+
   void _fitToBuses() {
     final points = _locatedBuses.map(_busPoint).toList();
     if (_myPosition != null) points.add(_myPosition!);
@@ -164,6 +197,7 @@ class _BusMapPageState extends State<BusMapPage> {
     final unknowns = (live?['unknowns'] as List?) ?? [];
     final me = _myPosition;
     final buses = _locatedBuses;
+    final nearest = _nearestLocatedBus();
     final markers = <Marker>[
       for (final bus in buses)
         Marker(
@@ -249,6 +283,21 @@ class _BusMapPageState extends State<BusMapPage> {
           ),
         ),
         const SizedBox(height: 4),
+        if (me != null && nearest != null)
+          Container(
+            margin: const EdgeInsets.only(bottom: 4),
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: const Color(0xFFEFF6FF),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFFB2C9F7)),
+            ),
+            child: Text(
+              'Nearest bus · ${nearest['bus_number'] ?? nearest['vehicle_id']} · '
+              '${_formatDistance(_distanceTo(nearest)!)} away · ${_etaLabel(nearest)}',
+              style: const TextStyle(fontSize: 13, color: Color(0xFF101828)),
+            ),
+          ),
         if (me != null)
           Wrap(
             spacing: 6,
@@ -283,7 +332,8 @@ class _BusMapPageState extends State<BusMapPage> {
           ],
         ),
         Text(
-          'Bus positions are recorded GPS only; a bus without a fix is not placed on the map. Your position is only used on this device view.',
+          'Bus positions are recorded GPS only; a bus without a fix is not placed on the map. '
+          'ETA is a straight-line estimate, not a promise. Your position is only used on this device view.',
           style: Theme.of(context).textTheme.bodySmall,
         ),
       ],
