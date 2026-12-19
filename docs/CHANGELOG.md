@@ -1,5 +1,12 @@
 # Changelog
 
+## Customer live bus map (route-scoped) — 2026-12-20
+
+- New `GET /v1/scheduled/trips/{trip_id}/live-buses`: active operational trips linked to one scheduled trip, with their latest recorded GPS position per bus. A bus without a recorded fix returns `location: null` and an `unknowns` entry (`location_not_recorded`); no location is ever invented. Response includes `route_name`, `origin`, `destination`, `bus_count`, `located_count`, `server_authoritative`, `no_location_invented`.
+- Flutter: new **Map** tab (`apps/mobile/lib/bus_map.dart`) using `flutter_map` + OpenStreetMap tiles (no API key): route selector, bus markers for the selected route only, auto-fit to the buses, refresh, and an honest note that positions are recorded GPS only.
+- New `docs/ROADMAP.md` recording agreed future work (Railway deployment, conversational memory, expanded tool catalog, multilingual voice replies, cloud LLM before production).
+- 4 new backend tests; 99 automated tests passing; Flutter analyze clean (info-level only) and 4 widget tests passing; debug APK verified on the emulator.
+
 ## Telegram long polling (no tunnel needed) — 2026-12-19
 
 - New `TelegramPoller` in `app/telegram.py`: with `TELEGRAM_POLLING=1` the server long-polls `getUpdates` and feeds the same bridge, so the bot works without a public webhook URL or tunnel. On startup it removes any existing webhook (Telegram rejects polling while one is set).

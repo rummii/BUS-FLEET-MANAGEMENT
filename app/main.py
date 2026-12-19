@@ -1641,6 +1641,11 @@ def scheduled_seats(trip_id: str) -> dict[str, Any]:
     return store.seat_availability(trip_id)
 
 
+@app.get("/v1/scheduled/trips/{trip_id}/live-buses")
+def scheduled_live_buses(trip_id: str) -> dict[str, Any]:
+    return store.live_buses_for_scheduled_trip(trip_id)
+
+
 @app.post("/v1/scheduled/reservations/hold")
 def scheduled_hold(payload: ReservationIn, request: Request) -> dict[str, Any]:
     require_role(request, {"customer", "counter_agent", "conductor", "operator", "admin"})

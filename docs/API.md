@@ -194,6 +194,7 @@ Balanced double-entry integer + currency + source + idempotency + immutable + re
 POST /v1/scheduled/trips
 GET  /v1/scheduled/trips
 GET  /v1/scheduled/trips/{id}/seats
+GET  /v1/scheduled/trips/{id}/live-buses
 POST /v1/scheduled/reservations/hold
 GET  /v1/scheduled/reservations/{id}
 POST /v1/scheduled/reservations/{id}/pay

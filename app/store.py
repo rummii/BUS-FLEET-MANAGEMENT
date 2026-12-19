@@ -6011,6 +6011,76 @@ class Store:
             output.append(item)
         return output
 
+    def live_buses_for_scheduled_trip(self, scheduled_trip_id: str) -> dict[str, Any]:
+        """Live bus positions for active trips linked to one scheduled trip (a route).
+
+        Location comes only from recorded GPS events; a bus without a recorded position
+        stays unknown and is never placed on the map at an invented point.
+        """
+        with self.connect() as conn:
+            scheduled = conn.execute("SELECT * FROM scheduled_trips WHERE trip_id=?", (scheduled_trip_id,)).fetchone()
+            if not scheduled:
+                raise KeyError("scheduled trip not found")
+            rows = conn.execute(
+                """
+                SELECT t.trip_id, t.vehicle_id, t.conductor_id, t.route_name, t.status, t.started_at,
+                       v.bus_number, v.plate_number,
+                       l.latitude, l.longitude, l.timestamp AS location_at,
+                       l.accuracy_meters, l.speed_meters_per_second, l.heading_degrees
+                FROM trips t
+                LEFT JOIN vehicles v ON v.vehicle_id = t.vehicle_id
+                LEFT JOIN vehicle_current_location l ON l.vehicle_id = t.vehicle_id
+                WHERE t.scheduled_trip_id=? AND t.status='active'
+                ORDER BY t.started_at DESC
+                """,
+                (scheduled_trip_id,),
+            ).fetchall()
+        buses: list[dict[str, Any]] = []
+        unknowns: list[str] = []
+        for row in rows:
+            item = dict(row)
+            has_location = item.get("latitude") is not None and item.get("longitude") is not None
+            label = item.get("bus_number") or item.get("vehicle_id")
+            if not has_location:
+                unknowns.append(f"location_not_recorded: {label}")
+            buses.append(
+                {
+                    "trip_id": item["trip_id"],
+                    "vehicle_id": item["vehicle_id"],
+                    "bus_number": item.get("bus_number"),
+                    "plate_number": item.get("plate_number"),
+                    "conductor_id": item.get("conductor_id"),
+                    "route_name": item.get("route_name"),
+                    "started_at": item.get("started_at"),
+                    "location": (
+                        {
+                            "latitude": item.get("latitude"),
+                            "longitude": item.get("longitude"),
+                            "recorded_at": item.get("location_at"),
+                            "accuracy_meters": item.get("accuracy_meters"),
+                            "speed_meters_per_second": item.get("speed_meters_per_second"),
+                            "heading_degrees": item.get("heading_degrees"),
+                            "source": "gps_recorded",
+                        }
+                        if has_location
+                        else None
+                    ),
+                }
+            )
+        return {
+            "scheduled_trip_id": scheduled_trip_id,
+            "route_name": scheduled["route_name"],
+            "origin": scheduled["origin"],
+            "destination": scheduled["destination"],
+            "scheduled_start": scheduled["scheduled_start"],
+            "buses": buses,
+            "bus_count": len(buses),
+            "located_count": sum(1 for bus in buses if bus["location"]),
+            "unknowns": unknowns,
+            "server_authoritative": True,
+            "no_location_invented": True,
+        }
+
     def search_scheduled_trips(
         self,
         *,

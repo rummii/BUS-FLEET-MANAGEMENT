@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'api_service.dart';
+import 'bus_map.dart';
 import 'customer_booking.dart';
 
 void main() => runApp(const BusFleetApp());
@@ -53,7 +54,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = [CustomerBookingPage(api: api), conductorPage(), trackingPage(), maintenancePage()];
+    final pages = [CustomerBookingPage(api: api), BusMapPage(api: api), conductorPage(), trackingPage(), maintenancePage()];
     return Scaffold(
       appBar: AppBar(title: const Text('Fleet Sandbox')),
       body: Padding(
@@ -74,6 +75,7 @@ class _HomePageState extends State<HomePage> {
         onDestinationSelected: (value) => setState(() => tab = value),
         destinations: const [
           NavigationDestination(icon: Icon(Icons.person), label: 'Customer'),
+          NavigationDestination(icon: Icon(Icons.map), label: 'Map'),
           NavigationDestination(icon: Icon(Icons.business_center), label: 'Conductor'),
           NavigationDestination(icon: Icon(Icons.location_on), label: 'Track'),
           NavigationDestination(icon: Icon(Icons.build), label: 'Maintenance'),
