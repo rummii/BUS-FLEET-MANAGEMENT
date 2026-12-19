@@ -1,15 +1,20 @@
 import 'dart:convert';
+
 import 'package:flutter/material.dart';
-import 'package:geolocator/geolocator.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
+
 import 'api_service.dart';
 import 'bus_map.dart';
 import 'customer_booking.dart';
 
 void main() => runApp(const BusFleetApp());
 
+/// Customer-facing sandbox app: booking, route-scoped live map and bus lookup.
+///
+/// Conductor and maintenance workflows live in their own web/tablet apps; a
+/// customer app must not expose staff functions.
 class BusFleetApp extends StatelessWidget {
   const BusFleetApp({super.key});
+
   @override
   Widget build(BuildContext context) => MaterialApp(
         title: 'Bus Fleet Prototype Sandbox',
@@ -20,6 +25,7 @@ class BusFleetApp extends StatelessWidget {
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
+
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -31,10 +37,13 @@ class _HomePageState extends State<HomePage> {
   int tab = 0;
   bool loading = false;
   String output = 'No verified data; unknown is not zero. Sandbox only.';
-  String? tripId;
-  String? vehicleId;
-  String? stopoverId;
   final _busNumber = TextEditingController();
+
+  @override
+  void dispose() {
+    _busNumber.dispose();
+    super.dispose();
+  }
 
   void show(Object? value) {
     if (!mounted) return;
@@ -54,7 +63,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = [CustomerBookingPage(api: api), BusMapPage(api: api), conductorPage(), trackingPage(), maintenancePage()];
+    final pages = [CustomerBookingPage(api: api), BusMapPage(api: api), trackingPage()];
     return Scaffold(
       appBar: AppBar(title: const Text('Fleet Sandbox')),
       body: Padding(
@@ -76,68 +85,25 @@ class _HomePageState extends State<HomePage> {
         destinations: const [
           NavigationDestination(icon: Icon(Icons.person), label: 'Customer'),
           NavigationDestination(icon: Icon(Icons.map), label: 'Map'),
-          NavigationDestination(icon: Icon(Icons.business_center), label: 'Conductor'),
           NavigationDestination(icon: Icon(Icons.location_on), label: 'Track'),
-          NavigationDestination(icon: Icon(Icons.build), label: 'Maintenance'),
         ],
       ),
     );
   }
 
-  Widget conductorPage() => SingleChildScrollView(child: Column(children: [
-        button('Start test trip', () async {
-          api.role='conductor';
-          final vehicle = await api.post('/v1/vehicles', {'bus_number': 'MOBILE-001', 'capacity': 30}, roleOverride:'fleet_manager') as Map<String,dynamic>;
-          vehicleId=vehicle['vehicle_id']?.toString();
-          final trip = await api.post('/v1/trips', {'vehicle_id': vehicleId, 'conductor_id': 'mobile-conductor'}) as Map<String,dynamic>;
-          tripId=trip['trip_id']?.toString();
-          show(trip);
-        }),
-        button('Send GPS + trip location', () async {
-          if (tripId == null || vehicleId == null) return show({'error': 'trip + vehicle unknown; start trip first.'});
-          if (!await Geolocator.isLocationServiceEnabled()) return show({'error': 'location disabled', 'no_location_invented': true});
-          var permission=await Geolocator.checkPermission();
-          if (permission==LocationPermission.denied) permission=await Geolocator.requestPermission();
-          if (permission==LocationPermission.denied || permission==LocationPermission.deniedForever) return show({'error': 'location permission denied', 'no_location_invented': true});
-          final p=await Geolocator.getCurrentPosition();
-          await run(() => api.post('/v1/device/location', {'vehicle_id': vehicleId, 'trip_id': tripId, 'latitude': p.latitude, 'longitude': p.longitude, 'accuracy_meters': p.accuracy, 'speed_meters_per_second': p.speed, 'heading_degrees': p.heading, 'timestamp': p.timestamp.toUtc().toIso8601String(), 'event_id': 'mobile-${DateTime.now().microsecondsSinceEpoch}', 'source': 'android_phone'}));
-        }),
-        button('Add +1 boarding random stopover', () async { await addStopover(boarding:1, paying:1); }),
-        button('Add +1 alighting random stopover', () async { await addStopover(alighting:1); }),
-        button('Add paying revenue stopover', () async { await addStopover(boarding:1, paying:1, revenueMinor:100); }),
-        button('Scan QR + validate server', () async {
-          final navigator=Navigator.of(context);
-          final result=await navigator.push(MaterialPageRoute(builder: (_) => const ScannerPage()));
-          if (result is String && result.isNotEmpty) await run(() => api.post('/v1/ticket-scans', {'credential': result, 'scan_event_id': 'scan-${DateTime.now().microsecondsSinceEpoch}', 'trip_id': tripId, 'scan_type': 'check_in', 'scan_timestamp': DateTime.now().toUtc().toIso8601String()}));
-        }),
-        button('Correct last stopover revenue', () async {
-          if (stopoverId==null) return show({'error':'stopover id unknown'});
-          await run(() => api.post('/v1/stopovers/$stopoverId/correct', {'field_name':'revenue_minor','corrected_value':100,'reason':'conductor correction + evidence + verification; original preserved','evidence_ids':[]}));
-        }),
-        button('Show reconciliation + efficiency + conditional cost', () async { if (tripId != null) await run(() async { return {'reconciliation': await api.get('/v1/trips/$tripId/reconciliation'), 'efficiency': await api.get('/v1/efficiency/trips/$tripId'), 'cost': await api.get('/v1/trips/$tripId/cost')}; }); }),
-        button('Prepare assistive AI + evidence + review', () async { if (tripId != null) await run(() => api.post('/v1/trips/$tripId/ai-report', {})); }),
-      ]));
-
-  Future<void> addStopover({int boarding=0, int alighting=0, int paying=0, int revenueMinor=0}) async {
-    if (tripId==null) return show({'error':'trip id unknown; no invented stopover'});
-    api.role='conductor';
-    try { show(await api.post('/v1/trips/$tripId/stopovers', {'start_time': DateTime.now().toUtc().toIso8601String(), 'boarding': boarding, 'alighting': alighting, 'paying': paying, 'revenue_minor': revenueMinor > 0 ? revenueMinor : null, 'source':'conductor'}) as Map<String,dynamic>); } catch(e){ show({'error':e.toString()}); }
-  }
-
   Widget trackingPage() => Column(children: [
-        TextField(controller: _busNumber, decoration: const InputDecoration(labelText: 'Bus number', hintText: 'e.g. PROV-001 or BF-101'), onSubmitted: (value) async { await run(() => api.get('/v1/buses/${Uri.encodeComponent(value)}/location')); }),
-        button('Find bus + live + last + stale + accuracy + occupancy + route', () async { await run(() => api.get('/v1/buses/${Uri.encodeComponent(_busNumber.text)}/location')); }),
+        TextField(
+          controller: _busNumber,
+          decoration: const InputDecoration(labelText: 'Bus number', hintText: 'e.g. PROV-001 or BF-101'),
+          onSubmitted: (value) async {
+            await run(() => api.get('/v1/buses/${Uri.encodeComponent(value)}/location'));
+          },
+        ),
+        button('Find bus + live + last + stale + accuracy + occupancy + route', () async {
+          await run(() => api.get('/v1/buses/${Uri.encodeComponent(_busNumber.text)}/location'));
+        }),
       ]);
 
-  Widget maintenancePage() => SingleChildScrollView(child: Column(children: [
-        button('Separate tablet service roster + tire + brake + mechanical', () async { api.role='mechanic'; await run(() => api.get('/v1/maintenance/service-roster')); }),
-        button('Conditional inspection + correction + work order', () async { api.role='mechanic'; await run(() => api.get('/v1/maintenance/work-orders')); }),
-        button('Financial + invoice + payment + approval + reconciliation', () async { api.role='finance'; await run(() => api.get('/v1/financial-controls')); }),
-        button('Assistive AI + evidence + conditional + report + review', () async { api.role='mechanic'; await run(() => api.post('/v1/maintenance/ai-report', {})); }),
-      ]));
-
-  Widget button(String label, Future<void> Function() onPressed) => Padding(padding:const EdgeInsets.all(4), child: ElevatedButton(onPressed:onPressed, child:Text(label)));
+  Widget button(String label, Future<void> Function() onPressed) =>
+      Padding(padding: const EdgeInsets.all(4), child: ElevatedButton(onPressed: onPressed, child: Text(label)));
 }
-
-class ScannerPage extends StatefulWidget { const ScannerPage({super.key}); @override State<ScannerPage> createState()=>_ScannerPageState(); }
-class _ScannerPageState extends State<ScannerPage> { bool returned=false; @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('QR scan; server verifies')), body:MobileScanner(onDetect:(capture){ final value=capture.barcodes.isEmpty?null:capture.barcodes.first.rawValue; if(value!=null && !returned){ returned=true; Navigator.of(context).pop(value); } })); }

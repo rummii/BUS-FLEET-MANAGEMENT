@@ -143,5 +143,5 @@ def test_mobile_flutter_scaffold_covers_customer_conductor_tracking_maintenance_
     assert "X-Role" in api
     assert "qr_flutter" in pubspec
     assert "validated" in readme.lower()
-    assert "not yet run on a device" in readme.lower()
+    assert "not release-signed" in readme.lower()
     assert "production secrets" in readme.lower() or "no production secrets" in readme.lower()

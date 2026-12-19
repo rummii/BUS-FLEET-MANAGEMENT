@@ -4,15 +4,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:bus_fleet_prototype/main.dart';
 
 void main() {
-  testWidgets('home shows the four sandbox modes and honest placeholder output', (tester) async {
+  testWidgets('home shows the three customer modes and honest placeholder output', (tester) async {
     await tester.pumpWidget(const BusFleetApp());
 
     expect(find.text('Fleet Sandbox'), findsOneWidget);
-    for (final label in ['Customer', 'Conductor', 'Track', 'Maintenance']) {
+    for (final label in ['Customer', 'Map', 'Track']) {
       expect(find.text(label), findsOneWidget);
     }
     expect(find.textContaining('unknown is not zero'), findsOneWidget);
     expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.text('Conductor'), findsNothing);
+    expect(find.text('Maintenance'), findsNothing);
   });
 
   testWidgets('customer tab shows the booking flow search form', (tester) async {

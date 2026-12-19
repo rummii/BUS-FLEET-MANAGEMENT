@@ -1,5 +1,10 @@
 # Changelog
 
+## Customer-only mobile app scope — 2026-12-20
+
+- Flutter app trimmed to customer features (Customer booking, Map, Track); Conductor and Maintenance tabs and the unused QR scanner page removed, since staff use their own web/tablet apps. `mobile_scanner` removed from the app dependencies.
+- Widget tests updated to assert the customer-only navigation (3 tabs, no staff functions). Flutter analyze clean (info-level only); 4 widget tests passing.
+
 ## Customer position + distance on the live map — 2026-12-20
 
 - Flutter Map tab: "Show my location" reads the device position (permission-aware, 15 s timeout with last-known fallback) and draws the customer marker plus lines and distance chips to each bus on the selected route. A denied permission, disabled location service or missing fix is stated honestly; no position is invented and the position stays on the device view.
