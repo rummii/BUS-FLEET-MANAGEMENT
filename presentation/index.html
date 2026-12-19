@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Bus Fleet Control · Client Presentation</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<main id="deck">
+
+  <!-- 1 · Title -->
+  <section class="slide title-slide" data-slide>
+    <p class="kicker">Bus Fleet Management System</p>
+    <h1>Run the fleet.<br>Control the money.</h1>
+    <p class="lead">One system for provincial bus operators: bookings, conductor cash, maintenance, accounting and an executive assistant.</p>
+    <div class="pill-row">
+      <span class="pill accent">Client presentation</span>
+      <span class="pill">Sandbox demonstration</span>
+      <span class="pill">Philippines · provincial operations</span>
+    </div>
+    <p class="footer-note">Prototype shown with synthetic data. Nothing here is a production certification.</p>
+  </section>
+
+  <!-- 2 · Problem -->
+  <section class="slide" data-slide>
+    <p class="kicker">The problem</p>
+    <h2>Provincial operations still run on paper and trust</h2>
+    <div class="grid cols-2">
+      <div class="card">
+        <h3>Cash leakage</h3>
+        <p>Collections, handovers and remittances don’t reconcile cleanly. Shortages surface late or never.</p>
+      </div>
+      <div class="card">
+        <h3>Blind fleet</h3>
+        <p>No live view of which buses are on the road, where, or how far they are from a stop.</p>
+      </div>
+      <div class="card">
+        <h3>Slow reconciliation</h3>
+        <p>Days of manual matching between conductor counts, admin cash and invoices.</p>
+      </div>
+      <div class="card">
+        <h3>Surprise breakdowns</h3>
+        <p>Maintenance lives in notebooks: no history, no due items, no separation between who requests and who approves.</p>
+      </div>
+    </div>
+    <p class="punchline">Every gap is money you can’t see.</p>
+  </section>
+
+  <!-- 3 · Solution -->
+  <section class="slide" data-slide>
+    <p class="kicker">The solution</p>
+    <h2>One backend, five surfaces</h2>
+    <div class="grid cols-5">
+      <div class="card compact"><span class="num">01</span><h3>Customer</h3><p>Search trips, pick a seat, pay, get a QR ticket.</p></div>
+      <div class="card compact"><span class="num">02</span><h3>Conductor</h3><p>Minimal input in the aisle; GPS and stopovers are automatic.</p></div>
+      <div class="card compact"><span class="num">03</span><h3>Maintenance</h3><p>Components, service roster, work orders with approval.</p></div>
+      <div class="card compact"><span class="num">04</span><h3>Admin</h3><p>Registry, reconciliation, cash handover, trip closing.</p></div>
+      <div class="card compact"><span class="num">05</span><h3>CEO</h3><p>Ask your fleet anything by text or voice.</p></div>
+    </div>
+    <p class="punchline">Every action becomes an auditable event.</p>
+  </section>
+
+  <!-- 4 · Live fleet -->
+  <section class="slide" data-slide>
+    <p class="kicker">Live fleet</p>
+    <h2>See the buses on the road</h2>
+    <div class="split">
+      <div>
+        <ul class="bullets">
+          <li><strong>Route-scoped map</strong> — pick a route and only its buses are shown, so the map stays readable.</li>
+          <li><strong>Nearest bus</strong> with distance and a labelled ETA (recorded speed, then route average, then a clearly marked assumption).</li>
+          <li><strong>Your position</strong> for customers on the road, with distance to each bus.</li>
+          <li><strong>Unknown stays unknown</strong> — a bus without a GPS fix is not drawn at an invented point.</li>
+        </ul>
+      </div>
+      <figure class="shot"><img src="assets/live_map_eta.png" alt="Mobile map showing a route, bus marker, customer position and nearest-bus ETA"><figcaption>Sandbox build on an Android emulator.</figcaption></figure>
+    </div>
+  </section>
+
+  <!-- 5 · Revenue chain -->
+  <section class="slide" data-slide>
+    <p class="kicker">Revenue control</p>
+    <h2>Every peso has a trail</h2>
+    <div class="flow">
+      <span class="flow-step">Booking</span>
+      <span class="arrow">→</span>
+      <span class="flow-step">QR ticket</span>
+      <span class="arrow">→</span>
+      <span class="flow-step">Scan on trip</span>
+      <span class="arrow">→</span>
+      <span class="flow-step">Walk-on cash</span>
+      <span class="arrow">→</span>
+      <span class="flow-step">Handover count</span>
+      <span class="arrow">→</span>
+      <span class="flow-step">Remittance</span>
+      <span class="arrow">→</span>
+      <span class="flow-step strong">Double-entry ledger</span>
+      <span class="arrow">→</span>
+      <span class="flow-step strong">Trial balance</span>
+    </div>
+    <ul class="bullets">
+      <li>Server prices and verifies the payment; the app never decides an amount.</li>
+      <li>Conductor collections are counted against the admin handover, then posted to accounting.</li>
+      <li>Every step is an event you can replay, correct and reconcile.</li>
+    </ul>
+  </section>
+
+  <!-- 6 · Conductor -->
+  <section class="slide" data-slide>
+    <p class="kicker">On the bus</p>
+    <h2>Minimal input in the aisle</h2>
+    <div class="grid cols-2">
+      <div class="card"><h3>Automatic</h3><p>GPS position, trip timing, distance, stopover detection and occupancy history.</p></div>
+      <div class="card"><h3>Confirmed, not typed</h3><p>Stopover type and checkpoint counts are confirmed with one tap; corrections keep the original record.</p></div>
+      <div class="card"><h3>Cash discipline</h3><p>Collections, handover to the admin and remittance are separate recorded steps.</p></div>
+      <div class="card"><h3>Honest by design</h3><p>When a measurement is missing it says “Not recorded” — never zero, never invented.</p></div>
+    </div>
+  </section>
+
+  <!-- 7 · Maintenance -->
+  <section class="slide" data-slide>
+    <p class="kicker">Maintenance</p>
+    <h2>Requests and approvals are not the same person</h2>
+    <div class="grid cols-2">
+      <div class="card"><h3>Component registry</h3><p>Tires, brakes, engine, battery and more, per bus, with safety-critical flags.</p></div>
+      <div class="card"><h3>Work orders</h3><p>Proposed → approved → scheduled → in progress → completed. A mechanic cannot approve their own request.</p></div>
+      <div class="card"><h3>Service roster</h3><p>Due, overdue, due soon and unknown items in one list; a missing date is handled as unknown, not as a crash.</p></div>
+      <div class="card"><h3>Ready for sensors</h3><p>Condition-based plan and reminders now; OBD/CAN device data plugs in later without redesign.</p></div>
+    </div>
+  </section>
+
+  <!-- 8 · Financial control -->
+  <section class="slide" data-slide>
+    <p class="kicker">Accounting</p>
+    <h2>Books you can trust</h2>
+    <div class="grid cols-2">
+      <div class="card"><h3>Immutable ledger</h3><p>Double-entry journals in integer minor units; posted entries are never edited, only reversed.</p></div>
+      <div class="card"><h3>Always balanced</h3><p>The trial balance checks itself; unbalanced journals are rejected.</p></div>
+      <div class="card"><h3>Verified invoices</h3><p>Vendor invoice → duplicate/variance checks → finance verification → posting to the ledger.</p></div>
+      <div class="card"><h3>Reconciliation</h3><p>Cash, remittances, invoices and periods reconciled with a full audit trail.</p></div>
+    </div>
+  </section>
+
+  <!-- 9 · CEO assistant -->
+  <section class="slide" data-slide>
+    <p class="kicker">Executive assistant</p>
+    <h2>Ask your fleet anything</h2>
+    <div class="split">
+      <div>
+        <ul class="bullets">
+          <li><strong>Chat or Telegram</strong> — text or voice, from anywhere.</li>
+          <li><strong>Answers from live data</strong> — routes today, revenue, maintenance, buses, bookings, the books.</li>
+          <li><strong>Shows its sources</strong> and says unknown when data is missing.</li>
+          <li><strong>Read-only</strong> — it can never approve, pay, post or release anything.</li>
+          <li><strong>Private access</strong> — whitelisted to your account, every question audited.</li>
+        </ul>
+      </div>
+      <div class="chat-mock">
+        <div class="bubble user">What is the status of routes today?</div>
+        <div class="bubble bot">
+          <p><strong>3 active trips</strong> on the road right now.</p>
+          <p>2 scheduled trips dated today. Buses by status: available 4, in service 3.</p>
+          <p class="src">Source: read_only.routes_today · read-only, not an approval</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 10 · Trust -->
+  <section class="slide" data-slide>
+    <p class="kicker">Trust architecture</p>
+    <h2>Built to be audited, not trusted blindly</h2>
+    <div class="grid cols-3">
+      <div class="card"><h3>Unknown ≠ zero</h3><p>A missing measurement is reported as unknown, never filled in.</p></div>
+      <div class="card"><h3>Humans decide</h3><p>Approvals, releases and payments always need a person.</p></div>
+      <div class="card"><h3>Separation of duties</h3><p>The requester cannot be the approver.</p></div>
+      <div class="card"><h3>Append-only history</h3><p>Corrections keep the original; nothing is silently rewritten.</p></div>
+      <div class="card"><h3>AI has no authority</h3><p>It drafts and explains; it cannot approve, post or pay.</p></div>
+      <div class="card"><h3>Full audit trail</h3><p>Every question, scan, handover and journal is recorded with who did it.</p></div>
+    </div>
+  </section>
+
+  <!-- 11 · Deployment -->
+  <section class="slide" data-slide>
+    <p class="kicker">Deployment</p>
+    <h2>Fits how you already operate</h2>
+    <div class="grid cols-2">
+      <div class="card"><h3>Hosted for you</h3><p>Cloud deployment with your own database and backups; no hardware in your office required.</p></div>
+      <div class="card"><h3>Devices you have</h3><p>Runs on Android phones/tablets and any browser; GPS from the driver/conductor device.</p></div>
+      <div class="card"><h3>Optional add-ons</h3><p>CCTV/NVR registry, e-ticketing printers, OBD trackers as they become available.</p></div>
+      <div class="card"><h3>Built for growth</h3><p>SQLite in the sandbox, PostgreSQL + PostGIS for production scale.</p></div>
+    </div>
+  </section>
+
+  <!-- 12 · Commercials -->
+  <section class="slide" data-slide>
+    <p class="kicker">Commercials</p>
+    <h2>Simple, per-bus pricing</h2>
+    <div class="pricing">
+      <div class="price-col">
+        <h3>Fleet Core</h3>
+        <p class="price-tag">Tier 1</p>
+        <ul class="bullets small">
+          <li>Bus registry + live tracking</li>
+          <li>Conductor app + cash handover</li>
+          <li>Reconciliation + dashboard</li>
+          <li>Admin + audit trail</li>
+        </ul>
+      </div>
+      <div class="price-col featured">
+        <h3>Revenue & Maintenance</h3>
+        <p class="price-tag">Tier 2 · recommended</p>
+        <ul class="bullets small">
+          <li>Everything in Fleet Core</li>
+          <li>Scheduled booking + QR tickets</li>
+          <li>Work orders + service roster</li>
+          <li>Maintenance plan + reminders</li>
+          <li>Human-reviewed AI reports</li>
+        </ul>
+      </div>
+      <div class="price-col">
+        <h3>Executive</h3>
+        <p class="price-tag">Tier 3</p>
+        <ul class="bullets small">
+          <li>Everything in Tier 2</li>
+          <li>CEO assistant (chat + voice)</li>
+          <li>Priority support</li>
+        </ul>
+      </div>
+    </div>
+    <div class="terms">
+      <p><strong>Onboarding:</strong> one-time setup fee (fleet import, training, configuration).</p>
+      <p><strong>Subscription:</strong> per bus, per month. <strong>Indicative:</strong> ₱350–600 / bus / month for Tier 1 to be validated with pilot operators; final pricing after the pilot.</p>
+      <p><strong>Start:</strong> 60-day paid pilot with clear success measures.</p>
+    </div>
+  </section>
+
+  <!-- 13 · Close -->
+  <section class="slide title-slide" data-slide>
+    <p class="kicker">Next step</p>
+    <h1>Pilot with us.</h1>
+    <p class="lead">60 days, your buses, measured results: reconciliation hours saved, cash variance caught, booking take-up, maintenance items closed.</p>
+    <div class="pill-row">
+      <span class="pill accent">Contact</span>
+      <span class="pill">your email / phone here</span>
+      <span class="pill">your company name</span>
+    </div>
+    <div class="roadmap">
+      <p class="roadmap-title">Roadmap after the pilot</p>
+      <p>OBD device integration · CCTV head-count · multilingual voice replies · more executive insights · Railway production hosting</p>
+    </div>
+    <p class="footer-note">Sandbox demonstration with synthetic data; not production-certified. Pricing is indicative and not an offer.</p>
+  </section>
+
+</main>
+
+<div class="hud">
+  <button id="prev" type="button" aria-label="Previous slide">‹</button>
+  <span id="counter">1 / 13</span>
+  <button id="next" type="button" aria-label="Next slide">›</button>
+  <button id="fullscreen" type="button" aria-label="Toggle fullscreen" title="Fullscreen (F)">⛶</button>
+</div>
+
+<script>
+  const slides = Array.from(document.querySelectorAll('[data-slide]'));
+  let index = Math.min(Math.max((parseInt(location.hash.slice(1), 10) || 1) - 1, 0), slides.length - 1);
+
+  function render() {
+    slides.forEach((slide, i) => slide.classList.toggle('active', i === index));
+    document.getElementById('counter').textContent = (index + 1) + ' / ' + slides.length;
+    history.replaceState(null, '', '#' + (index + 1));
+  }
+  function go(delta) {
+    index = Math.min(Math.max(index + delta, 0), slides.length - 1);
+    render();
+  }
+  document.getElementById('prev').addEventListener('click', () => go(-1));
+  document.getElementById('next').addEventListener('click', () => go(1));
+  document.getElementById('fullscreen').addEventListener('click', () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen();
+  });
+  addEventListener('keydown', (event) => {
+    if (['ArrowRight', 'PageDown', ' '].includes(event.key)) { event.preventDefault(); go(1); }
+    else if (['ArrowLeft', 'PageUp'].includes(event.key)) { event.preventDefault(); go(-1); }
+    else if (event.key === 'Home') { index = 0; render(); }
+    else if (event.key === 'End') { index = slides.length - 1; render(); }
+    else if (event.key.toLowerCase() === 'f') document.getElementById('fullscreen').click();
+  });
+  render();
+</script>
+</body>
+</html>
