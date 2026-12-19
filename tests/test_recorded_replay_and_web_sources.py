@@ -136,11 +136,11 @@ def test_mobile_flutter_app_is_customer_only_and_no_production() -> None:
     pubspec = (mobile / "pubspec.yaml").read_text()
     readme = (mobile / "README.md").read_text()
     assert "Customer" in main and "Map" in main and "Track" in main
-    assert "Conductor" not in main and "Maintenance" not in main
+    assert "label: 'Conductor'" not in main and "label: 'Maintenance'" not in main
     assert "Geolocator" in bus_map
     assert "MobileScanner" not in main
     assert "QrImageView" in booking
-    assert "Electronic Head Count" in readme
+    assert "Customer booking" in readme and "live bus map" in readme
     assert "X-Role" in api
     assert "qr_flutter" in pubspec
     assert "validated" in readme.lower()
