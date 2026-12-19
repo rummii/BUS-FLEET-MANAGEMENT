@@ -50,11 +50,34 @@ def test_live_buses_only_lists_linked_active_trips(tmp_path: Path) -> None:
     assert bus["location"]["source"] == "gps_recorded"
     assert result["no_location_invented"] is True
     assert result["server_authoritative"] is True
+    assert result["historical_average_speed_mps"] is None
+    assert result["historical_speed_samples"] == 0
 
     other = make_scheduled(store, vehicle["vehicle_id"], route="Cubao to Baguio")
     empty = store.live_buses_for_scheduled_trip(other["trip_id"])
     assert empty["bus_count"] == 0
     assert empty["buses"] == []
+
+
+def test_historical_average_speed_from_recorded_gps_only(tmp_path: Path) -> None:
+    store = fresh_store(tmp_path)
+    vehicle = store.register_vehicle(bus_number="MAP-3", capacity=30)
+    scheduled = make_scheduled(store, vehicle["vehicle_id"])
+    trip = store.start_trip(vehicle_id=vehicle["vehicle_id"], conductor_id="c", scheduled_trip_id=scheduled["trip_id"])
+    for index, speed in enumerate((10.0, 14.0), start=1):
+        store.record_location(
+            vehicle_id=vehicle["vehicle_id"],
+            trip_id=trip["trip_id"],
+            latitude=14.5,
+            longitude=121.0,
+            timestamp=f"2026-12-20T08:0{index}:00Z",
+            event_id=f"speed-loc-{index}",
+            speed_meters_per_second=speed,
+            source="android_phone",
+        )
+    result = store.live_buses_for_scheduled_trip(scheduled["trip_id"])
+    assert result["historical_speed_samples"] == 2
+    assert result["historical_average_speed_mps"] == 12.0
 
 
 def test_bus_without_recorded_location_stays_unknown(tmp_path: Path) -> None:

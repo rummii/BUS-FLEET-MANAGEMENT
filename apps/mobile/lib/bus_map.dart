@@ -163,15 +163,25 @@ class _BusMapPageState extends State<BusMapPage> {
     final meters = _distanceTo(bus);
     if (meters == null) return 'ETA not recorded';
     final speed = ((bus['location'] as Map)['speed_meters_per_second'] as num?)?.toDouble();
-    final recorded = speed != null && speed > 1;
-    final mps = recorded ? speed : _assumedAverageMps;
+    final routeAverage = (_live?['historical_average_speed_mps'] as num?)?.toDouble();
+    final double mps;
+    final String basis;
+    if (speed != null && speed > 1) {
+      mps = speed;
+      basis = '${(speed * 3.6).round()} km/h recorded speed';
+    } else if (routeAverage != null && routeAverage > 1) {
+      mps = routeAverage;
+      basis = '${(routeAverage * 3.6).round()} km/h route average';
+    } else {
+      mps = _assumedAverageMps;
+      basis = '40 km/h assumed average';
+    }
     final minutes = meters / mps / 60;
     final eta = minutes < 1
         ? '<1 min'
         : minutes < 120
             ? '${minutes.round()} min'
             : '${(minutes / 60).toStringAsFixed(1)} h';
-    final basis = recorded ? '${(speed * 3.6).round()} km/h recorded speed' : '40 km/h assumed average';
     return 'ETA ≈ $eta ($basis)';
   }
 

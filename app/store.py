@@ -6035,6 +6035,17 @@ class Store:
                 """,
                 (scheduled_trip_id,),
             ).fetchall()
+            # Route speed history from recorded GPS only; NULL when no samples exist.
+            speed_row = conn.execute(
+                """
+                SELECT AVG(le.speed_meters_per_second) AS avg_speed, COUNT(*) AS samples
+                FROM location_events le
+                JOIN trips t ON t.trip_id = le.trip_id
+                WHERE le.speed_meters_per_second IS NOT NULL AND le.speed_meters_per_second > 1
+                  AND (t.scheduled_trip_id = ? OR (t.scheduled_trip_id IS NULL AND t.route_name = ?))
+                """,
+                (scheduled_trip_id, scheduled["route_name"]),
+            ).fetchone()
         buses: list[dict[str, Any]] = []
         unknowns: list[str] = []
         for row in rows:
@@ -6076,6 +6087,8 @@ class Store:
             "buses": buses,
             "bus_count": len(buses),
             "located_count": sum(1 for bus in buses if bus["location"]),
+            "historical_average_speed_mps": round(speed_row["avg_speed"], 2) if speed_row and speed_row["avg_speed"] is not None else None,
+            "historical_speed_samples": int(speed_row["samples"] or 0) if speed_row else 0,
             "unknowns": unknowns,
             "server_authoritative": True,
             "no_location_invented": True,
