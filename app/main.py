@@ -55,6 +55,15 @@ app.add_middleware(
 
 
 @app.middleware("http")
+async def security_headers(request: Request, call_next: Any) -> Response:
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
+
+
+@app.middleware("http")
 async def sandbox_app_assets_no_store(request: Request, call_next: Any) -> Response:
     """Keep sandbox HTML/JS/CSS fresh so a cached app.js cannot run against newer HTML.
 

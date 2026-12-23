@@ -6252,11 +6252,6 @@ class Store:
             raise ValueError("sandbox_payment_reference_required")
 
         key = idempotency_key or payment_reference
-        with self._lock, self.connect() as conn:
-            existing_payment = conn.execute("SELECT * FROM payments WHERE idempotency_key=?", (key,)).fetchone()
-            if existing_payment:
-                return self.reservation_with_ticket(reservation_id)
-
         payment_id = new_id("payment")
         credential = self._qr_credential(reservation_id, version=1)
         ticket_id = new_id("ticket")
@@ -6264,12 +6259,27 @@ class Store:
         with self._lock, self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                conn.execute(
-                    "INSERT INTO payments(payment_id,reservation_id,provider,provider_payment_id,amount_minor,currency,status,idempotency_key,created_at,paid_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                    (payment_id, reservation_id, "sandbox", payment_reference, reservation["price_minor"], reservation["currency"], "succeeded", key, now, now),
-                )
-                conn.execute("UPDATE reservations SET status='confirmed',payment_status='paid',payment_reference=?,confirmed_at=? WHERE reservation_id=?", (payment_reference, now, reservation_id))
-                conn.execute("INSERT INTO tickets(ticket_id,reservation_id,trip_id,seat_number,credential,status,issued_at) VALUES(?,?,?,?,?,?,?)", (ticket_id, reservation_id, reservation["trip_id"], reservation["seat_number"], credential, "valid", now))
+                # Re-check state inside the write transaction so two concurrent
+                # payments cannot both pass the checks and double-charge.
+                fresh = conn.execute("SELECT * FROM reservations WHERE reservation_id=?", (reservation_id,)).fetchone()
+                if fresh is None:
+                    raise KeyError("reservation not found")
+                already_paid = fresh["status"] == "confirmed" and fresh["payment_status"] == "paid"
+                duplicate = conn.execute(
+                    "SELECT 1 FROM payments WHERE idempotency_key=? OR provider_payment_id=? LIMIT 1",
+                    (key, payment_reference),
+                ).fetchone()
+                if not already_paid and not duplicate:
+                    if fresh["status"] != "held":
+                        raise ValueError("reservation_not_payable")
+                    if fresh["hold_expires_at"] and fresh["hold_expires_at"] < utc_now():
+                        raise ValueError("hold_expired")
+                    conn.execute(
+                        "INSERT INTO payments(payment_id,reservation_id,provider,provider_payment_id,amount_minor,currency,status,idempotency_key,created_at,paid_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (payment_id, reservation_id, "sandbox", payment_reference, fresh["price_minor"], fresh["currency"], "succeeded", key, now, now),
+                    )
+                    conn.execute("UPDATE reservations SET status='confirmed',payment_status='paid',payment_reference=?,confirmed_at=? WHERE reservation_id=?", (payment_reference, now, reservation_id))
+                    conn.execute("INSERT INTO tickets(ticket_id,reservation_id,trip_id,seat_number,credential,status,issued_at) VALUES(?,?,?,?,?,?,?)", (ticket_id, reservation_id, fresh["trip_id"], fresh["seat_number"], credential, "valid", now))
                 conn.execute("COMMIT")
             except Exception:
                 conn.execute("ROLLBACK")
