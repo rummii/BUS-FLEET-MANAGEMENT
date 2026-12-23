@@ -81,6 +81,32 @@ body { margin: 0; background: var(--paper); overflow-x: hidden; }
 .hero .fine { color: #8a97a8; }
 
 .hero-visual { display: flex; justify-content: center; perspective: 900px; }
+.hero-photo {
+  margin: 0;
+  width: min(420px, 82vw);
+  border-radius: 24px;
+  overflow: hidden;
+  border: 6px solid #fff;
+  box-shadow: 0 40px 70px rgb(11 31 58 / .22);
+}
+.hero-photo img { display: block; width: 100%; height: auto; }
+.card-photo {
+  display: block;
+  width: 100%;
+  height: 150px;
+  object-fit: cover;
+  border-radius: 12px;
+  margin-bottom: .8rem;
+}
+.photo-band { padding: clamp(2rem, 5vw, 3rem) 0 0; }
+.photo-band img {
+  display: block;
+  width: 100%;
+  height: clamp(220px, 32vw, 380px);
+  object-fit: cover;
+  border-radius: 24px;
+  box-shadow: var(--shadow);
+}
 .phone {
   width: min(280px, 70vw);
   border-radius: 32px; border: 8px solid #1c2b40; background: #1c2b40;
