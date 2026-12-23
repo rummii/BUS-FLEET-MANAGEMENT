@@ -182,8 +182,6 @@ strong { font-weight: 600; }
 .split { display: grid; grid-template-columns: 1.05fr .95fr; gap: clamp(1.5rem, 4vw, 3rem); align-items: center; }
 .bullets { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: .5rem; color: #33425a; }
 .shot { margin: 0; text-align: center; }
-.shots { display: grid; gap: 1.2rem; }
-.shot.small img { max-height: 220px; }
 .shot img { max-height: 520px; max-width: 100%; border-radius: 20px; border: 6px solid #1c2b40; box-shadow: 0 24px 48px rgb(11 31 58 / .22); transition: transform .3s ease; }
 .shot img:hover { transform: scale(1.015); }
 .shot figcaption { margin-top: .6rem; font-size: .75rem; color: var(--muted); }
