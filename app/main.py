@@ -158,6 +158,102 @@ def require_role(request: Request, allowed: set[str], *, admin_override: bool = 
     return actor(request)
 
 
+# ---------- God's Eye View transit API adapter ----------
+# The GEV transit layer expects two endpoints:
+#   GET /api/transit/feeds        → { feeds: [{id, name, operator}, ...] }
+#   GET /api/transit/vehicles/{feedId} → { vehicles: [{id, lat, lon, bearing, ...}, ...] }
+# We adapt the existing store GPS data so the globe can display live bus positions
+# without any extra data pipeline — the proxy just reads from the same SQLite store.
+
+@app.get("/api/transit/feeds", include_in_schema=False)
+def transit_feeds() -> dict[str, Any]:
+    """Return one feed per route name so the globe can show per-route vehicle lists."""
+    from app.store import Store
+    store = Store()
+    with store.connect() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT route_name FROM scheduled_trips WHERE route_name IS NOT NULL"
+        ).fetchall()
+    # Build feeds from distinct route names.
+    feeds: list[dict[str, Any]] = [
+        {"id": row[0], "name": row[0], "operator": "Provincial Transport"} for row in rows
+    ]
+    # Always include a fleet-wide feed so the globe has at least one source.
+    if not any(f["id"] == "fleet" for f in feeds):
+        feeds.insert(0, {"id": "fleet", "name": "All Routes", "operator": "Provincial Transport"})
+    return {"feeds": feeds}
+
+
+@app.get("/api/transit/vehicles/{feed_id}", include_in_schema=False)
+def transit_vehicles(feed_id: str) -> dict[str, Any]:
+    """Return vehicle positions for the given feed (route name or 'fleet')."""
+    from app.store import Store
+    store = Store()
+    with store.connect() as conn:
+        if feed_id == "fleet":
+            # All active buses across every route.
+            rows = conn.execute(
+                """
+                SELECT t.trip_id, t.vehicle_id, t.route_name,
+                       v.bus_number, v.plate_number,
+                       l.latitude, l.longitude,
+                       l.speed_meters_per_second, l.heading_degrees,
+                       l.timestamp AS location_at,
+                       l.accuracy_meters
+                FROM trips t
+                LEFT JOIN vehicles v ON v.vehicle_id = t.vehicle_id
+                LEFT JOIN vehicle_current_location l ON l.vehicle_id = t.vehicle_id
+                WHERE t.status='active'
+                ORDER BY t.started_at DESC
+                """
+            ).fetchall()
+        else:
+            # Buses on this specific route (feed_id = route_name).
+            rows = conn.execute(
+                """
+                SELECT t.trip_id, t.vehicle_id, t.route_name,
+                       v.bus_number, v.plate_number,
+                       l.latitude, l.longitude,
+                       l.speed_meters_per_second, l.heading_degrees,
+                       l.timestamp AS location_at,
+                       l.accuracy_meters
+                FROM trips t
+                LEFT JOIN vehicles v ON v.vehicle_id = t.vehicle_id
+                LEFT JOIN vehicle_current_location l ON l.vehicle_id = t.vehicle_id
+                WHERE t.route_name = ? AND t.status='active'
+                ORDER BY t.started_at DESC
+                """,
+                (feed_id,),
+            ).fetchall()
+
+    vehicles: list[dict[str, Any]] = []
+    for row in rows:
+        # sqlite3.Row supports both index and attribute access; use [] for safety.
+        lat = row["latitude"] if row["latitude"] is not None else None
+        lon = row["longitude"] if row["longitude"] is not None else None
+        has_location = lat is not None and lon is not None
+        label = row["bus_number"] or row["vehicle_id"] or "?"
+        # God's Eye View expects: id, lat, lon, bearing (optional), and optionally
+        # routeId, tripId, routeType, speedMps.
+        vehicle: dict[str, Any] = {
+            "id": row["vehicle_id"] or row["trip_id"],
+            "lat": lat,
+            "lon": lon,
+            "bearing": row["heading_degrees"] if row["heading_degrees"] is not None else None,  # degrees True North
+            "routeId": row["route_name"],
+            "tripId": row["trip_id"],
+            "routeType": 3,  # default to heavy rail / bus type; GEV will ignore if unknown
+            "speedMps": row["speed_meters_per_second"] if row["speed_meters_per_second"] is not None else None,
+        }
+        if not has_location:
+            # Still include the vehicle so the globe shows it as "no location recorded"
+            # rather than omitting it; the UI will display "location_not_recorded".
+            vehicle["id"] = f"{vehicle['id']}_noloc"
+        vehicles.append(vehicle)
+
+    return {"vehicles": vehicles}
+
+
 # ---------- root + health + contracts ----------
 
 @app.get("/", response_class=HTMLResponse)
