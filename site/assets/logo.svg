@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Bus Fleet">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1d4ed8"/>
+      <stop offset="1" stop-color="#0b1f3a"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#bg)"/>
+  <!-- route line with stops, like a network path -->
+  <path d="M12 50 H52" stroke="#22d3ee" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="12" cy="50" r="3" fill="#22d3ee"/>
+  <circle cx="32" cy="50" r="3" fill="#22d3ee"/>
+  <circle cx="52" cy="50" r="3" fill="#fbbf24"/>
+  <!-- bus front -->
+  <rect x="18" y="14" width="28" height="26" rx="6" fill="#ffffff"/>
+  <rect x="22" y="18" width="20" height="9" rx="2" fill="#0b1f3a"/>
+  <circle cx="24" cy="33.5" r="2.2" fill="#0b1f3a"/>
+  <circle cx="40" cy="33.5" r="2.2" fill="#0b1f3a"/>
+  <rect x="22" y="41" width="7" height="5" rx="2.5" fill="#ffffff"/>
+  <rect x="35" y="41" width="7" height="5" rx="2.5" fill="#ffffff"/>
+</svg>

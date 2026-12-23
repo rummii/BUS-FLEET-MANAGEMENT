@@ -30,11 +30,7 @@ body { margin: 0; background: var(--paper); overflow-x: hidden; }
 }
 .topbar-in { display: flex; align-items: center; justify-content: space-between; height: 68px; }
 .brand { display: flex; align-items: center; gap: .65rem; text-decoration: none; color: var(--ink); font-weight: 600; font-size: 1.05rem; }
-.brand-mark {
-  display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px;
-  background: linear-gradient(135deg, var(--ink), #1d4b8f); color: var(--accent);
-  font-size: .8rem;
-}
+.brand-mark { display: block; width: 36px; height: 36px; border-radius: 10px; }
 .brand-sub { display: block; font-size: .6rem; font-weight: 500; letter-spacing: .18em; text-transform: uppercase; color: var(--muted); }
 .nav { display: flex; align-items: center; gap: 1.5rem; }
 .nav a { position: relative; text-decoration: none; color: #33425a; font-size: .93rem; font-weight: 500; }
