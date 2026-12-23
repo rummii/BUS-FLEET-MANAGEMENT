@@ -70,12 +70,15 @@ class _HomePageState extends State<HomePage> {
         padding: const EdgeInsets.all(12),
         child: Column(children: [
           Expanded(child: pages[tab]),
-          const Divider(),
-          Expanded(
-            child: SingleChildScrollView(
-              child: SelectableText(output, style: const TextStyle(fontFamily: 'monospace')),
+          if (output.isNotEmpty) ...[
+            const Divider(),
+            SizedBox(
+              height: 120,
+              child: SingleChildScrollView(
+                child: SelectableText(output, style: const TextStyle(fontFamily: 'monospace')),
+              ),
             ),
-          ),
+          ],
           if (loading) const LinearProgressIndicator(),
         ]),
       ),

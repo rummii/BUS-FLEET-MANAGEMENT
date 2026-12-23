@@ -191,11 +191,11 @@ class _BusMapPageState extends State<BusMapPage> {
     if (points.isEmpty) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || points.isEmpty) return;
-      if (points.length == 1) {
-        _map.move(points.first, 14);
-      } else {
-        _map.fitCamera(CameraFit.bounds(bounds: LatLngBounds.fromPoints(points), padding: const EdgeInsets.all(64)));
-      }
+      _map.fitCamera(CameraFit.coordinates(
+        coordinates: points,
+        padding: const EdgeInsets.fromLTRB(48, 170, 48, 280),
+        maxZoom: 15,
+      ));
     });
   }
 
@@ -231,49 +231,18 @@ class _BusMapPageState extends State<BusMapPage> {
         ),
     ];
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Stack(
       children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(border: Border.all(color: const Color(0xFF8794AA)), borderRadius: BorderRadius.circular(6)),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              value: _routeId,
-              isExpanded: true,
-              hint: const Text('No scheduled routes yet'),
-              items: _routes
-                  .map((route) => DropdownMenuItem(
-                        value: route['trip_id'].toString(),
-                        child: Text(
-                          '${route['trip_code'] ?? ''} · ${route['origin'] ?? ''} → ${route['destination'] ?? ''}',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ))
-                  .toList(),
-              onChanged: (value) {
-                setState(() => _routeId = value);
-                _loadLive();
-              },
-            ),
-          ),
-        ),
-        const SizedBox(height: 6),
-        if (_error.isNotEmpty) Text(_error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-        Text(
-          live == null
-              ? 'Select a route to see its buses.'
-              : '$busCount bus${busCount == 1 ? '' : 'es'} on this route · $located with a live location'
-                  '${unknowns.isNotEmpty ? ' · ${unknowns.length} without a recorded location' : ''}',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        const SizedBox(height: 6),
-        Expanded(
+        Positioned.fill(
           child: ClipRRect(
             borderRadius: BorderRadius.circular(10),
             child: FlutterMap(
               mapController: _map,
-              options: const MapOptions(initialCenter: _defaultCenter, initialZoom: 6),
+              options: MapOptions(
+                initialCenter: _defaultCenter,
+                initialZoom: 6,
+                onMapReady: _fitToBuses,
+              ),
               children: [
                 TileLayer(
                   urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
@@ -292,61 +261,136 @@ class _BusMapPageState extends State<BusMapPage> {
             ),
           ),
         ),
-        const SizedBox(height: 4),
-        if (me != null && nearest != null)
-          Container(
-            margin: const EdgeInsets.only(bottom: 4),
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: const Color(0xFFEFF6FF),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xFFB2C9F7)),
-            ),
-            child: Text(
-              'Nearest bus · ${nearest['bus_number'] ?? nearest['vehicle_id']} · '
-              '${_formatDistance(_distanceTo(nearest)!)} away · ${_etaLabel(nearest)}',
-              style: const TextStyle(fontSize: 13, color: Color(0xFF101828)),
-            ),
-          ),
-        if (me != null)
-          Wrap(
-            spacing: 6,
-            runSpacing: 4,
-            children: [
-              for (final bus in {for (final bus in buses) bus['vehicle_id']: bus}.values)
-                Chip(
-                  visualDensity: VisualDensity.compact,
-                  label: Text(
-                    '${bus['bus_number'] ?? bus['vehicle_id']} · ${_distanceTo(bus) == null ? 'distance not recorded' : _formatDistance(_distanceTo(bus)!)} away',
+        Positioned(
+          top: 8,
+          left: 8,
+          right: 8,
+          child: _panel(
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    value: _routeId,
+                    isExpanded: true,
+                    hint: const Text('No scheduled routes yet'),
+                    items: _routes
+                        .map((route) => DropdownMenuItem(
+                              value: route['trip_id'].toString(),
+                              child: Text(
+                                '${route['trip_code'] ?? ''} · ${route['origin'] ?? ''} → ${route['destination'] ?? ''}',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ))
+                        .toList(),
+                    onChanged: (value) {
+                      setState(() => _routeId = value);
+                      _loadLive();
+                    },
                   ),
                 ),
+                if (_error.isNotEmpty)
+                  Text(_error, style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12)),
+                Text(
+                  live == null
+                      ? 'Select a route to see its buses.'
+                      : '$busCount bus${busCount == 1 ? '' : 'es'} on this route · $located with a live location'
+                          '${unknowns.isNotEmpty ? ' · ${unknowns.length} without a recorded location' : ''}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+        ),
+        Positioned(
+          right: 12,
+          bottom: 216,
+          child: Column(
+            children: [
+              FloatingActionButton.small(
+                heroTag: 'locate',
+                tooltip: me == null ? 'Show my location' : 'Update my location',
+                onPressed: _loading || _locating ? null : _locateMe,
+                child: _locating
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : Icon(me == null ? Icons.my_location : Icons.gps_fixed),
+              ),
+              const SizedBox(height: 8),
+              FloatingActionButton.small(
+                heroTag: 'refresh',
+                tooltip: 'Refresh live buses',
+                onPressed: _loading ? null : _loadLive,
+                child: const Icon(Icons.refresh),
+              ),
             ],
           ),
-        if (_locationNote.isNotEmpty)
-          Text(_locationNote, style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12)),
-        Row(
-          children: [
-            TextButton.icon(
-              onPressed: _loading || _locating ? null : _locateMe,
-              icon: _locating
-                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                  : Icon(me == null ? Icons.my_location : Icons.gps_fixed),
-              label: Text(_locating ? 'Locating…' : me == null ? 'Show my location' : 'Update my location'),
-            ),
-            const Spacer(),
-            IconButton(
-              onPressed: _loading ? null : _loadLive,
-              icon: const Icon(Icons.refresh),
-              tooltip: 'Refresh live buses',
-            ),
-          ],
         ),
-        Text(
-          'Bus positions are recorded GPS only; a bus without a fix is not placed on the map. '
-          'ETA is a straight-line estimate, not a promise. Your position is only used on this device view.',
-          style: Theme.of(context).textTheme.bodySmall,
+        Positioned(
+          left: 8,
+          right: 8,
+          bottom: 8,
+          child: _panel(
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (me != null && nearest != null)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEFF6FF),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFB2C9F7)),
+                    ),
+                    child: Text(
+                      'Nearest bus · ${nearest['bus_number'] ?? nearest['vehicle_id']} · '
+                      '${_formatDistance(_distanceTo(nearest)!)} away · ${_etaLabel(nearest)}',
+                      style: const TextStyle(fontSize: 13, color: Color(0xFF101828)),
+                    ),
+                  ),
+                if (me != null)
+                  SizedBox(
+                    height: 40,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      children: [
+                        for (final bus in {for (final bus in buses) bus['vehicle_id']: bus}.values)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: Chip(
+                              visualDensity: VisualDensity.compact,
+                              label: Text(
+                                '${bus['bus_number'] ?? bus['vehicle_id']} · ${_distanceTo(bus) == null ? 'distance not recorded' : _formatDistance(_distanceTo(bus)!)} away',
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                if (_locationNote.isNotEmpty)
+                  Text(_locationNote, style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12)),
+                Text(
+                  'Bus positions are recorded GPS only; a bus without a fix is not placed on the map. '
+                  'ETA is a straight-line estimate, not a promise. Your position is only used on this device view.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
         ),
       ],
     );
   }
+
+  Widget _panel(Widget child) => Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          boxShadow: const [BoxShadow(color: Color(0x22000000), blurRadius: 12, offset: Offset(0, 4))],
+        ),
+        child: child,
+      );
 }
