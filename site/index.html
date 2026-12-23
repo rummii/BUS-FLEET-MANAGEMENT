@@ -1,0 +1,218 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Bus Fleet Management: bookings, conductor cash control, maintenance and accounting for provincial bus operators, with a CEO assistant. Sandbox demonstration.">
+  <title>Bus Fleet Management · Run the fleet. Control the money.</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="#top">
+      <span class="brand-mark">BF</span>
+      <span>Bus Fleet<span class="brand-sub">Management</span></span>
+    </a>
+    <nav class="nav" id="nav">
+      <a href="#modules">Modules</a>
+      <a href="#flow">How it works</a>
+      <a href="#trust">Trust</a>
+      <a href="#pilot">Pilot</a>
+      <a class="nav-cta" href="#pilot">Request a pilot</a>
+    </nav>
+    <button class="nav-toggle" id="nav-toggle" type="button" aria-label="Menu" aria-expanded="false">☰</button>
+  </div>
+</header>
+
+<main id="top">
+
+  <!-- Hero -->
+  <section class="hero">
+    <div class="wrap hero-inner">
+      <div class="hero-copy">
+        <p class="eyebrow">Provincial bus operations · Philippines</p>
+        <h1>Run the fleet.<br><span class="accent">Control the money.</span></h1>
+        <p class="lead">Bookings, conductor cash, maintenance, accounting and an executive assistant for bus operators - in one system.</p>
+        <div class="cta-row">
+          <a class="btn primary" href="#pilot">Start a 60-day pilot</a>
+          <a class="btn ghost" href="#modules">See the modules</a>
+        </div>
+        <p class="fine">Sandbox demonstration available · synthetic data only · no production claims</p>
+      </div>
+      <div class="hero-visual">
+        <div class="phone">
+          <img src="assets/customer_app.png" alt="Customer app: booking a bus ticket in the sandbox">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Problem -->
+  <section class="band">
+    <div class="wrap">
+      <p class="eyebrow">The problem</p>
+      <h2>Provincial operations still run on paper and trust</h2>
+      <div class="grid cols-4">
+        <article class="tile"><h3>Cash leakage</h3><p>Collections, handovers and remittances don’t reconcile cleanly. Shortages surface late or never.</p></article>
+        <article class="tile"><h3>Blind fleet</h3><p>No live view of which buses are on the road, where, or how far from a stop.</p></article>
+        <article class="tile"><h3>Slow reconciliation</h3><p>Days of manual matching between conductor counts, admin cash and invoices.</p></article>
+        <article class="tile"><h3>Surprise breakdowns</h3><p>Maintenance in notebooks: no history, no due items, no separation of duties.</p></article>
+      </div>
+      <p class="punch">Every gap is money you can’t see.</p>
+    </div>
+  </section>
+
+  <!-- Modules -->
+  <section class="section" id="modules">
+    <div class="wrap">
+      <p class="eyebrow">The modules</p>
+      <h2>One backend, five surfaces</h2>
+      <div class="grid cols-3 modules">
+        <article class="tile module">
+          <span class="num">01</span>
+          <h3>Customer</h3>
+          <p>Search scheduled trips, pick a seat, pay in the sandbox and receive a QR ticket. Live route map with nearest bus, distance and labelled ETA.</p>
+        </article>
+        <article class="tile module">
+          <span class="num">02</span>
+          <h3>Conductor</h3>
+          <p>Minimal input in the aisle: GPS, stopovers and occupancy are automatic; counts and stopover types are confirmed, not typed. Cash handover and remittance recorded.</p>
+        </article>
+        <article class="tile module">
+          <span class="num">03</span>
+          <h3>Maintenance</h3>
+          <p>Components, service roster, work orders with separate approval, condition-based plan and reminders. Ready for OBD data later.</p>
+        </article>
+        <article class="tile module">
+          <span class="num">04</span>
+          <h3>Admin &amp; finance</h3>
+          <p>Registry, cash handover, trip closing, verified invoices, double-entry ledger, reconciliation and a trial balance that always balances.</p>
+        </article>
+        <article class="tile module">
+          <span class="num">05</span>
+          <h3>CEO assistant</h3>
+          <p>Ask the fleet anything by text or voice - routes today, revenue, maintenance, the books - and get an answer with its sources. Read-only and audited.</p>
+        </article>
+        <article class="tile module highlight">
+          <h3>Why operators pick it</h3>
+          <ul class="ticks">
+            <li>One system instead of five spreadsheets</li>
+            <li>Cash and tickets traceable end to end</li>
+            <li>Answers you can audit, not guesses</li>
+          </ul>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- Flow -->
+  <section class="band" id="flow">
+    <div class="wrap">
+      <p class="eyebrow">How a trip works</p>
+      <h2>Every peso has a trail</h2>
+      <div class="flow">
+        <span class="flow-step">Booking</span><span class="arrow">→</span>
+        <span class="flow-step">QR ticket</span><span class="arrow">→</span>
+        <span class="flow-step">Scan on trip</span><span class="arrow">→</span>
+        <span class="flow-step">Walk-on cash</span><span class="arrow">→</span>
+        <span class="flow-step">Handover count</span><span class="arrow">→</span>
+        <span class="flow-step">Remittance</span><span class="arrow">→</span>
+        <span class="flow-step strong">Ledger</span><span class="arrow">→</span>
+        <span class="flow-step strong">Trial balance</span>
+      </div>
+      <div class="grid cols-3">
+        <article class="tile"><h3>Server decides amounts</h3><p>Prices and payment checks happen on the backend; the app never decides an amount.</p></article>
+        <article class="tile"><h3>Counted at every step</h3><p>Conductor collections are counted against the admin handover, then posted to accounting.</p></article>
+        <article class="tile"><h3>Replayable</h3><p>Every step is an event you can replay, correct and reconcile - the original is never overwritten.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <!-- Live map -->
+  <section class="section">
+    <div class="wrap split">
+      <div>
+        <p class="eyebrow">Live fleet</p>
+        <h2>See the buses on the road</h2>
+        <ul class="bullets">
+          <li><strong>Route-scoped map</strong> - only the buses for the selected route, so the map stays readable.</li>
+          <li><strong>Nearest bus</strong> with distance and a labelled ETA (recorded speed, then route average, then a clearly marked assumption).</li>
+          <li><strong>Customer position</strong> on the road, with distance to each bus.</li>
+          <li><strong>Unknown stays unknown</strong> - a bus without a GPS fix is never drawn at an invented point.</li>
+        </ul>
+      </div>
+      <figure class="shot">
+        <img src="assets/live_map_eta.png" alt="Mobile live map: route selector, bus marker, nearest-bus distance and ETA">
+        <figcaption>Sandbox build on an Android emulator.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- Trust -->
+  <section class="band" id="trust">
+    <div class="wrap">
+      <p class="eyebrow">Trust architecture</p>
+      <h2>Built to be audited, not trusted blindly</h2>
+      <div class="grid cols-3">
+        <article class="tile"><h3>Unknown ≠ zero</h3><p>A missing measurement is reported as unknown, never filled in.</p></article>
+        <article class="tile"><h3>Humans decide</h3><p>Approvals, releases and payments always need a person.</p></article>
+        <article class="tile"><h3>Separation of duties</h3><p>The requester cannot be the approver.</p></article>
+        <article class="tile"><h3>Append-only history</h3><p>Corrections keep the original; nothing is silently rewritten.</p></article>
+        <article class="tile"><h3>AI has no authority</h3><p>It drafts and explains; it cannot approve, post or pay.</p></article>
+        <article class="tile"><h3>Full audit trail</h3><p>Every question, scan, handover and journal records who did it.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <!-- Pilot -->
+  <section class="section" id="pilot">
+    <div class="wrap pilot">
+      <div class="pilot-copy">
+        <p class="eyebrow">Next step</p>
+        <h2>Pilot with us.</h2>
+        <p class="lead">60 days, your buses, measured results: reconciliation hours saved, cash variance caught, booking take-up, maintenance items closed.</p>
+        <ol class="steps">
+          <li><strong>Talk</strong> - a short call about your fleet, routes and current process.</li>
+          <li><strong>Pilot</strong> - we set it up and train your team.</li>
+          <li><strong>Review</strong> - you decide with numbers, not promises. Pricing is then agreed case by case.</li>
+        </ol>
+      </div>
+      <div class="contact-card">
+        <h3>Request a pilot</h3>
+        <p class="muted">Replace these with your details before sending.</p>
+        <p><strong>Email</strong> · your@email.com</p>
+        <p><strong>Phone</strong> · +63 900 000 0000</p>
+        <p><strong>Telegram</strong> · @yourbot</p>
+        <a class="btn primary wide" href="mailto:your@email.com?subject=Bus%20Fleet%20pilot%20request">Email us</a>
+        <p class="fine">Sandbox demonstration with synthetic data; not production-certified.</p>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <p>Bus Fleet Management · provincial bus operations</p>
+    <p class="fine">Prototype/sandbox. Names, figures and screenshots are synthetic; nothing here is a production certification, offer or price.</p>
+    <p class="fine">© <span id="year">2026</span> Bus Fleet Management</p>
+  </div>
+</footer>
+
+<script>
+  const toggle = document.getElementById('nav-toggle');
+  const nav = document.getElementById('nav');
+  toggle.addEventListener('click', () => {
+    const open = nav.classList.toggle('open');
+    toggle.setAttribute('aria-expanded', String(open));
+  });
+  nav.querySelectorAll('a').forEach(link => link.addEventListener('click', () => {
+    nav.classList.remove('open');
+    toggle.setAttribute('aria-expanded', 'false');
+  }));
+  document.getElementById('year').textContent = new Date().getFullYear();
+</script>
+</body>
+</html>
