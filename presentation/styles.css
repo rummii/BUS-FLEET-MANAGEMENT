@@ -177,21 +177,6 @@ p { margin: 0 0 .75rem; }
 }
 .bubble .src { font-size: .72rem; color: var(--muted); }
 
-/* ---------- pricing ---------- */
-.pricing { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
-.price-col {
-  background: #fff;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 1.1rem;
-}
-.price-col.featured { border: 2px solid var(--blue); box-shadow: 0 8px 22px rgb(46 125 209 / .14); }
-.price-col h3 { margin-bottom: .1rem; }
-.price-tag { font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--blue); margin-bottom: .6rem; }
-.price-col.featured .price-tag { color: var(--warn); }
-.terms { margin-top: 1.1rem; font-size: clamp(.8rem, 1.3vw, .92rem); color: #33425a; }
-.terms p { margin-bottom: .35rem; }
-
 /* ---------- roadmap ---------- */
 .roadmap { margin-top: 1.5rem; max-width: 50rem; }
 .roadmap-title { font-size: .75rem; letter-spacing: .12em; text-transform: uppercase; color: var(--accent); font-weight: 700; margin-bottom: .35rem; }
