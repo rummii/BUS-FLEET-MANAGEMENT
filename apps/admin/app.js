@@ -221,7 +221,7 @@ function conductorPopupHtml(entry) {
   const dist = loc.distance_to_bus_m != null ? loc.distance_to_bus_m.toFixed(0) + ' m' : 'not recorded';
   return '<strong>Conductor device (PDA)</strong><br>' +
     'Device: ' + escapeHtml(d.label || d.device_id || 'unknown') + '<br>' +
-    'This is the conductor phone, not the bus position.<br>' +
+    'This is the conductor PDA, not the bus position.<br>' +
     'Proximity to bus: ' + escapeHtml(loc.proximity_status || 'not recorded') + ' (' + escapeHtml(dist) + ')<br>' +
     'Last PDA fix: ' + escapeHtml(loc.timestamp || 'not recorded');
 }

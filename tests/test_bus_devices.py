@@ -104,6 +104,29 @@ def test_only_onboard_computer_may_stream_vehicle_gps_but_pda_reports_own(seeded
         )
 
 
+def test_conductor_locations_are_admin_only(seeded):
+    store, client, vehicle_id = seeded
+    client.post("/v1/devices", json={
+        "vehicle_id": vehicle_id, "role": "onboard_computer", "device_id": "onboard-1",
+    }, headers=ADMIN)
+    client.post("/v1/devices", json={
+        "vehicle_id": vehicle_id, "role": "conductor_pda", "device_id": "pda-1",
+    }, headers=ADMIN)
+    client.post("/v1/device/location", json=_location(vehicle_id, "onboard-1"), headers=DEVICE)
+    client.post("/v1/device/location", json=_location(vehicle_id, "pda-1"),
+                headers={"X-Role": "conductor", "X-Actor": "cond-1"})
+
+    for role in ("customer", "conductor", "viewer", "operator"):
+        headers = {"X-Role": role, "X-Actor": "probe"}
+        assert client.get("/v1/conductor-devices/locations", headers=headers).status_code == 403
+        assert client.get("/v1/devices/pda-1/location", headers=headers).status_code == 403
+
+    assert client.get("/v1/conductor-devices/locations", headers=ADMIN).status_code == 200
+    assert client.get("/v1/devices/pda-1/location", headers=ADMIN).status_code == 200
+    # The onboard computer's (vehicle) lookup is not a conductor-location leak.
+    assert client.get("/v1/devices/onboard-1/location", headers=ADMIN).status_code == 200
+
+
 def test_heartbeat_and_revoke(seeded):
     store, client, vehicle_id = seeded
     client.post("/v1/devices", json={

@@ -599,25 +599,9 @@ async def device_location(payload: LocationIn, request: Request) -> dict[str, An
                     result = store.record_conductor_location(**payload.model_dump())
                 except ValueError as error:
                     raise HTTPException(status_code=422, detail=str(error))
-                if result["inserted"]:
-                    await realtime_broadcast({
-                        "event_id": result["event_id"],
-                        "event_type": "conductor_device.location",
-                        "event_version": 1,
-                        "occurred_at": payload.timestamp or utc_now(),
-                        "received_at": payload.received_at or utc_now(),
-                        "source": payload.source or "conductor_pda",
-                        "vehicle_id": payload.vehicle_id,
-                        "trip_id": payload.trip_id,
-                        "payload": {
-                            "latitude": payload.latitude,
-                            "longitude": payload.longitude,
-                            "accuracy_meters": payload.accuracy_meters,
-                            "device_id": payload.device_id,
-                            "proximity_status": result["proximity_status"],
-                            "distance_to_bus_m": result["distance_to_bus_m"],
-                        },
-                    })
+                # Deliberately NOT broadcast on /v1/realtime: conductor PDA
+                # positions are admin-only (admin map polls the admin-only
+                # lookup endpoints above). Customer apps never receive them.
                 return result
     data = payload.model_dump()
     inserted, event_id = store.record_location(**data)
@@ -655,11 +639,17 @@ async def device_location(payload: LocationIn, request: Request) -> dict[str, An
 
 @app.get("/v1/devices/{device_id}/location")
 def device_latest_location(device_id: str, request: Request) -> dict[str, Any]:
-    """Admin lost-device lookup: a PDA's own latest fix (or None), never invented."""
+    """Admin lost-device lookup: a PDA's own latest fix (or None), never invented.
+
+    Conductor PDA positions are strictly admin-only: never exposed to the
+    customer app/website, never broadcast on the realtime channel.
+    """
     require_role(request, {"conductor", "driver", "fleet_manager", "device", "operator", "admin", "viewer"})
     device = store.get_bus_device(device_id)
     if device is None:
         raise HTTPException(status_code=404, detail="device not found")
+    if device["role"] == "conductor_pda":
+        require_role(request, {"admin"})
     if device["role"] == "conductor_pda":
         latest = store.latest_conductor_location(device_id)
         return {
@@ -690,8 +680,8 @@ def device_latest_location(device_id: str, request: Request) -> dict[str, Any]:
 
 @app.get("/v1/conductor-devices/locations")
 def conductor_device_locations(request: Request, vehicle_id: str | None = None) -> list[dict[str, Any]]:
-    """Latest fix per active conductor PDA — the admin misplaced/lost-device view."""
-    require_role(request, {"fleet_manager", "operator", "admin", "viewer"})
+    """Latest fix per active conductor PDA — admin-only misplaced/lost-device view."""
+    require_role(request, {"admin"})
     return store.latest_conductor_locations(vehicle_id=vehicle_id)
 
 
