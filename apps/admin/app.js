@@ -524,6 +524,62 @@ async function loadDashboardAlerts() {
   }
 }
 
+// ---------- Dashboard — Departure board (airport style) ----------
+function boardStatus(trip, now) {
+  const start = trip.scheduled_start ? new Date(trip.scheduled_start) : null;
+  const end = trip.scheduled_end ? new Date(trip.scheduled_end) : null;
+  if (!start || isNaN(start.getTime())) return { label: 'Time not recorded', cls: 'arrived' };
+  if (end && now >= end) return { label: 'Arrived (scheduled time passed)', cls: 'arrived' };
+  if (now >= start) return { label: 'Departed — en route', cls: 'enroute' };
+  if (start - now <= 60 * 60 * 1000) return { label: 'Boarding soon', cls: 'boarding' };
+  return { label: 'Scheduled', cls: 'scheduled' };
+}
+
+function boardTime(value) {
+  if (!value) return 'Not recorded';
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return 'Not recorded';
+  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+async function loadScheduleBoard() {
+  try {
+    const [trips, vehiclesById] = await Promise.all([
+      api('/v1/scheduled/trips'),
+      vehiclesByIdMap(),
+    ]);
+    if (!Array.isArray(trips) || !trips.length) {
+      outputHtml('schedule-dash', '<p>No buses are scheduled yet.</p>');
+      return;
+    }
+    const now = new Date();
+    const sorted = trips.slice().sort((a, b) =>
+      new Date(a.scheduled_start || 0) - new Date(b.scheduled_start || 0));
+    // Upcoming first; if everything is in the past (demo data), show the most recent.
+    const upcoming = sorted.filter(t => new Date(t.scheduled_end || t.scheduled_start || 0) >= now);
+    const shown = (upcoming.length ? upcoming : sorted.slice(-8)).slice(0, 8);
+    outputHtml('schedule-dash',
+      '<table class="data-table"><thead><tr>' +
+      '<th>Bus</th><th>Route</th><th>Departs</th><th>Arrives (scheduled)</th><th>Status</th>' +
+      '</tr></thead><tbody>' +
+      shown.map(t => {
+        const s = boardStatus(t, now);
+        const route = [t.origin, t.destination].filter(Boolean).join(' → ') || t.route_name || 'Not recorded';
+        const bus = t.bus_number || vehiclesById[t.vehicle_id] || 'Not recorded';
+        return '<tr><td>' + escapeHtml(bus) + '</td>' +
+          '<td>' + escapeHtml(route + (t.route_name && route === t.route_name ? '' : '')) + '</td>' +
+          '<td>' + escapeHtml(boardTime(t.scheduled_start)) + '</td>' +
+          '<td>' + escapeHtml(boardTime(t.scheduled_end)) + '</td>' +
+          '<td><span class="board-status ' + s.cls + '">' + escapeHtml(s.label) + '</span></td></tr>';
+      }).join('') +
+      '</tbody></table>' +
+      '<p class="board-note">Times are the schedule as planned — not live predictions. A bus only shows as departed once its trip actually starts.</p>');
+  } catch (err) {
+    console.error('loadScheduleBoard failed:', err);
+    output('schedule-dash', { error: err.message });
+  }
+}
+
 function initDashboard() {
   bind('refresh-map', 'click', loadVehicleLocations);
   bind('map-ws-toggle', 'click', () => {
@@ -539,11 +595,13 @@ function initDashboard() {
   bind('refresh-trips-dash', 'click', loadDashboardTrips);
   bind('refresh-revenue-dash', 'click', loadDashboardRevenue);
   bind('refresh-alerts-dash', 'click', loadDashboardAlerts);
+  bind('refresh-schedule-dash', 'click', loadScheduleBoard);
 
   loadVehicleLocations();
   loadDashboardTrips();
   loadDashboardRevenue();
   loadDashboardAlerts();
+  loadScheduleBoard();
 }
 registerSection('section-dashboard', initDashboard);
 

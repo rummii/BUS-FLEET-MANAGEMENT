@@ -30,12 +30,26 @@
 .section-hint{margin:0;font-size:.875rem;color:#475467}
 
 /* ---------- Dashboard Grid ---------- */
-.dashboard-grid{display:grid;grid-template-columns:2fr 1fr 1fr;gap:1rem}
+.dashboard-grid{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 .dashboard-block{background:white;border:1px solid #d7deea;border-radius:12px;padding:.75rem}
 .dashboard-block .result{max-height:190px;padding:.5rem .6rem;font-size:.85rem}
 .dashboard-block .data-table{font-size:.82rem}
 .dashboard-block .data-table th,.dashboard-block .data-table td{padding:.3rem .4rem}
 .map-main{grid-column:1 / -1}
+@media (max-width:900px){.dashboard-grid{grid-template-columns:1fr}}
+
+/* ---------- Departure board (airport style) ---------- */
+.board-wrap .result{background:#0b1220;color:#d0d5dd;border-color:#1d2939;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.board-wrap .data-table{font-size:.8rem}
+.board-wrap .data-table th{background:#1d2939;color:#fdb022;border-bottom-color:#1d2939}
+.board-wrap .data-table td{border-bottom-color:#1d2939;color:#eaecf0}
+.board-wrap .data-table tbody tr:hover{background:#14202e}
+.board-status{font-weight:700;letter-spacing:.02em}
+.board-status.scheduled{color:#84adff}
+.board-status.boarding{color:#fdb022}
+.board-status.enroute{color:#32d583}
+.board-status.arrived{color:#98a2b3}
+.board-note{color:#98a2b3;font-size:.78rem;margin:.4rem 0 0}
 .block-title{margin:0 0 .75rem;font-size:1rem;font-weight:600}
 .result{overflow:auto;max-height:300px;border:1px solid #e4e7ec;padding:.75rem;margin:.75rem 0;background:#fbfcfe}
 .map-controls{display:flex;gap:.5rem;margin-top:.5rem}
