@@ -181,13 +181,12 @@ function initMap() {
   }
   try {
     map = L.map('map', { center: [14.5547, 121.0244], zoom: 13 });
-    // CARTO Voyager basemap (OSM data): OSM's own tile servers block
-    // browser hotlinking with 403 "Access blocked"; CARTO serves browser
-    // apps with attribution and no key.
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-      maxZoom: 19,
-      subdomains: 'abcd'
+    // Esri World Street Map: keyless and hotlink-friendly for browser apps
+    // with attribution. (OSM tile servers 403-block browsers; CARTO now
+    // requires an API key and serves "API KEY REQUIRED" placeholder tiles.)
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+      attribution: 'Tiles &copy; Esri &mdash; Source: Esri, HERE, Garmin, OpenStreetMap contributors',
+      maxZoom: 19
     }).addTo(map);
     setTimeout(() => { try { map.invalidateSize(); } catch (e) { /* ignore */ } }, 100);
     return true;

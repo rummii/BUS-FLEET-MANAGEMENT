@@ -267,11 +267,11 @@ class _BusMapPageState extends State<BusMapPage> {
                 onMapReady: _fitToBuses,
               ),
               children: [
-                // CARTO Voyager (OSM data): OSM tile servers 403-block
-                // some clients; CARTO serves apps with attribution, no key.
+                // Esri World Street Map: keyless, hotlink-friendly with
+                // attribution (OSM servers 403-block some clients; CARTO
+                // now requires an API key).
                 TileLayer(
-                  urlTemplate: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
-                  subdomains: const ['a', 'b', 'c', 'd'],
+                  urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
                   userAgentPackageName: 'com.sandbox.bus_fleet_prototype',
                 ),
                 if (me != null)
@@ -282,7 +282,7 @@ class _BusMapPageState extends State<BusMapPage> {
                     ],
                   ),
                 MarkerLayer(markers: markers),
-                SimpleAttributionLayer.singleLink(text: '© OpenStreetMap contributors © CARTO'),
+                SimpleAttributionLayer.singleLink(text: 'Tiles © Esri — Source: Esri, HERE, Garmin, OpenStreetMap contributors'),
               ],
             ),
           ),
