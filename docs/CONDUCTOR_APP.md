@@ -2,10 +2,13 @@
 
 > **Clarified by ADR-0018 (two-device architecture).** The conductor works
 > from a **separate handheld PDA with thermal printer** (QR tickets printed
-> for walk-on passengers, QR scanning for check-in). The PDA never streams
-> vehicle GPS — that is the fixed **onboard computer's** sole job
-> (`CONSUMER_ANDROID.md`, `POST /v1/device/location`). Workflow step 3 below
-> ("Stream GPS") therefore belongs to the onboard computer, not this app.
+> for walk-on passengers, QR scanning for check-in). Vehicle GPS is the
+> fixed **onboard computer's** sole job (`CONSUMER_ANDROID.md`). The PDA may
+> report its *own* position (labelled `position_kind: "conductor"`,
+> proximity-checked against the bus, stored separately — ADR-0018
+> exception) so admin can locate a misplaced/lost device; it never becomes
+> the bus position. Workflow step 3 below ("Stream GPS") therefore belongs
+> to the onboard computer, not this app.
 
 ## Workflow
 

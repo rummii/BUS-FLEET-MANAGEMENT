@@ -706,6 +706,32 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_bus_device_active_vehicle_role
     ON bus_devices(vehicle_id, role) WHERE status='active';
 CREATE INDEX IF NOT EXISTS idx_bus_devices_vehicle ON bus_devices(vehicle_id);
 
+-- Conductor PDA positions live here, NEVER in vehicle_current_location:
+-- a PDA fix must not move the bus marker. Proximity to the bus's own last
+-- recorded fix is computed at ingest (admin's lost-device aid).
+CREATE TABLE IF NOT EXISTS conductor_device_locations (
+    event_id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL REFERENCES bus_devices(device_id),
+    vehicle_id TEXT NOT NULL,
+    trip_id TEXT,
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    accuracy_meters REAL,
+    speed_meters_per_second REAL,
+    heading_degrees REAL,
+    sequence INTEGER,
+    timestamp TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    proximity_status TEXT NOT NULL CHECK(proximity_status IN ('near_bus','far_from_bus','bus_location_not_recorded')),
+    distance_to_bus_m REAL,
+    bus_recorded_at TEXT,
+    source TEXT NOT NULL DEFAULT 'conductor_pda',
+    raw_json TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conductor_loc_device_time ON conductor_device_locations(device_id, timestamp);
+CREATE INDEX IF NOT EXISTS idx_conductor_loc_vehicle_time ON conductor_device_locations(vehicle_id, timestamp);
+
 CREATE TABLE IF NOT EXISTS nvr_cameras (
     camera_id TEXT PRIMARY KEY,
     nvr_id TEXT REFERENCES nvrs(nvr_id),
@@ -2760,6 +2786,125 @@ class Store:
             cursor = conn.execute("UPDATE bus_devices SET status='revoked',updated_at=? WHERE device_id=?", (now, device_id))
             changed = cursor.rowcount == 1
         return self.get_bus_device(device_id) if changed else None
+
+    CONDUCTOR_NEAR_BUS_M = 1000.0
+
+    def record_conductor_location(
+        self,
+        *,
+        vehicle_id: str,
+        device_id: str,
+        latitude: float,
+        longitude: float,
+        timestamp: str | None = None,
+        received_at: str | None = None,
+        event_id: str | None = None,
+        trip_id: str | None = None,
+        accuracy_meters: float | None = None,
+        speed_meters_per_second: float | None = None,
+        heading_degrees: float | None = None,
+        odometer: float | None = None,  # accepted for payload parity; not a vehicle reading from a PDA
+        sequence: int | None = None,
+        source: str = "conductor_pda",
+        raw: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Record a conductor PDA's own position (ADR-0018 exception).
+
+        Stored separately from vehicle telemetry: this never updates
+        vehicle_current_location and never moves the bus marker. Proximity
+        to the bus's last recorded fix is computed at ingest so admin can
+        spot a PDA that is far from its bus (misplaced/lost).
+        """
+        if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+            raise ValueError("invalid latitude/longitude")
+        device = self.get_bus_device(device_id)
+        if device is None:
+            raise ValueError("unknown_device")
+        if device["status"] != "active":
+            raise ValueError("device_revoked")
+        if device["role"] != "conductor_pda":
+            raise ValueError("device_role_mismatch: only a conductor PDA posts conductor locations")
+        if device["vehicle_id"] != vehicle_id:
+            raise ValueError("device_vehicle_mismatch")
+
+        from .routemap import haversine_m
+
+        event_id = event_id or new_id("conductor-location")
+        occurred_at = timestamp or utc_now()
+        received_at = received_at or utc_now()
+        parse_timestamp(occurred_at)
+
+        with self.connect() as conn:
+            bus = conn.execute(
+                "SELECT latitude, longitude, timestamp FROM vehicle_current_location WHERE vehicle_id=?",
+                (vehicle_id,),
+            ).fetchone()
+        if bus is None:
+            proximity_status, distance_m, bus_at = "bus_location_not_recorded", None, None
+        else:
+            distance_m = round(haversine_m(latitude, longitude, bus["latitude"], bus["longitude"]), 1)
+            proximity_status = "near_bus" if distance_m <= self.CONDUCTOR_NEAR_BUS_M else "far_from_bus"
+            bus_at = bus["timestamp"]
+
+        with self._lock, self.connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT OR IGNORE INTO conductor_device_locations(
+                    event_id,device_id,vehicle_id,trip_id,latitude,longitude,accuracy_meters,
+                    speed_meters_per_second,heading_degrees,sequence,timestamp,received_at,
+                    proximity_status,distance_to_bus_m,bus_recorded_at,source,raw_json,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (event_id, device_id, vehicle_id, trip_id, latitude, longitude, accuracy_meters,
+                 speed_meters_per_second, heading_degrees, sequence, occurred_at, received_at,
+                 proximity_status, distance_m, bus_at, source, json.dumps(raw or {}, default=str), utc_now()),
+            )
+            inserted = cursor.rowcount == 1
+        if inserted:
+            self.append_event(
+                "conductor_device.location",
+                payload={
+                    "latitude": latitude, "longitude": longitude,
+                    "accuracy_meters": accuracy_meters,
+                    "proximity_status": proximity_status,
+                    "distance_to_bus_m": distance_m,
+                },
+                raw=raw, event_id=event_id, occurred_at=occurred_at,
+                received_at=received_at, source=source, vehicle_id=vehicle_id,
+                trip_id=trip_id, actor_type="device", actor_id=device_id,
+            )
+            self.touch_bus_device(device_id, at=received_at)
+        return {
+            "inserted": inserted,
+            "event_id": event_id,
+            "duplicate": not inserted,
+            "device_id": device_id,
+            "device_role": "conductor_pda",
+            "position_kind": "conductor",
+            "vehicle_id": vehicle_id,
+            "proximity_status": proximity_status,
+            "distance_to_bus_m": distance_m,
+            "bus_location_recorded_at": bus_at,
+        }
+
+    def latest_conductor_location(self, device_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM conductor_device_locations WHERE device_id=? ORDER BY timestamp DESC LIMIT 1",
+                (device_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def latest_conductor_locations(self, *, vehicle_id: str | None = None) -> list[dict[str, Any]]:
+        """Latest fix per active conductor PDA (admin lost-device view)."""
+        devices = self.list_bus_devices(vehicle_id=vehicle_id, role="conductor_pda")
+        out = []
+        for device in devices:
+            if device["status"] != "active":
+                continue
+            fix = self.latest_conductor_location(device["device_id"])
+            out.append({"device": device, "latest_location": fix})
+        return out
 
     def record_location(
         self,

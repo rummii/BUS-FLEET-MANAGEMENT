@@ -168,6 +168,7 @@ window.addEventListener('hashchange', () => activateSection(idFromHash()));
 // ============================================================================
 let map = null;
 const vehicleMarkers = {};
+const conductorMarkers = {};
 let ws = null;
 let wsEnabled = false;
 
@@ -214,6 +215,45 @@ function popupHtml(v) {
     'Last update: ' + escapeHtml(last);
 }
 
+function conductorPopupHtml(entry) {
+  const d = entry.device || {};
+  const loc = entry.latest_location || {};
+  const dist = loc.distance_to_bus_m != null ? loc.distance_to_bus_m.toFixed(0) + ' m' : 'not recorded';
+  return '<strong>Conductor device (PDA)</strong><br>' +
+    'Device: ' + escapeHtml(d.label || d.device_id || 'unknown') + '<br>' +
+    'This is the conductor phone, not the bus position.<br>' +
+    'Proximity to bus: ' + escapeHtml(loc.proximity_status || 'not recorded') + ' (' + escapeHtml(dist) + ')<br>' +
+    'Last PDA fix: ' + escapeHtml(loc.timestamp || 'not recorded');
+}
+
+function upsertConductorMarkers(entries) {
+  if (!map || typeof L === 'undefined') return;
+  const seen = new Set();
+  for (const entry of entries) {
+    const loc = entry.latest_location;
+    const deviceId = entry.device && entry.device.device_id;
+    if (!deviceId || !loc || loc.latitude == null || loc.longitude == null) continue;
+    seen.add(deviceId);
+    const latlng = [loc.latitude, loc.longitude];
+    const far = loc.proximity_status === 'far_from_bus';
+    const style = {
+      radius: 7, color: far ? '#b42318' : '#dc6803',
+      fillColor: far ? '#f04438' : '#f79009', fillOpacity: 0.85, weight: 2,
+    };
+    if (conductorMarkers[deviceId]) {
+      conductorMarkers[deviceId].setLatLng(latlng).setStyle(style).setPopupContent(conductorPopupHtml(entry));
+    } else {
+      conductorMarkers[deviceId] = L.circleMarker(latlng, style).addTo(map).bindPopup(conductorPopupHtml(entry));
+    }
+  }
+  for (const id of Object.keys(conductorMarkers)) {
+    if (!seen.has(id)) {
+      map.removeLayer(conductorMarkers[id]);
+      delete conductorMarkers[id];
+    }
+  }
+}
+
 function upsertMarker(v) {
   if (!map) return;
   const loc = v.location || {};
@@ -246,6 +286,14 @@ async function loadVehicleLocations() {
       }
       if (mapReady) upsertMarker(v);
     }));
+
+    // Conductor PDAs (orange/red dots, lost-device aid) — never bus markers.
+    if (mapReady) {
+      try {
+        const conductorDevices = await api('/v1/conductor-devices/locations');
+        if (Array.isArray(conductorDevices)) upsertConductorMarkers(conductorDevices);
+      } catch (e) { /* conductor locations optional; bus map still works */ }
+    }
 
     if (mapReady && map) {
       const group = L.featureGroup(Object.values(vehicleMarkers));

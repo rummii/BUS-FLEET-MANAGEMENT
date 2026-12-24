@@ -49,7 +49,7 @@ def test_register_onboard_and_pda_one_active_each(seeded):
     assert store.get_bus_device("pda-1")["status"] == "active"
 
 
-def test_only_onboard_computer_may_stream_gps(seeded):
+def test_only_onboard_computer_may_stream_vehicle_gps_but_pda_reports_own(seeded):
     store, client, vehicle_id = seeded
     client.post("/v1/devices", json={
         "vehicle_id": vehicle_id, "role": "onboard_computer", "device_id": "onboard-1",
@@ -60,15 +60,43 @@ def test_only_onboard_computer_may_stream_gps(seeded):
 
     ok = client.post("/v1/device/location", json=_location(vehicle_id, "onboard-1"), headers=DEVICE)
     assert ok.status_code == 200, ok.text
+    assert ok.json()["position_kind"] == "vehicle"
     assert store.get_bus_device("onboard-1")["last_seen_at"] is not None
 
-    rejected = client.post("/v1/device/location", json=_location(vehicle_id, "pda-1"), headers={
-        "X-Role": "conductor", "X-Actor": "cond-1",
-    })
-    assert rejected.status_code == 403
-    assert rejected.json()["detail"] == "device_role_mismatch"
+    # ADR-0018 exception: the PDA may report its OWN position — stored
+    # separately, labelled conductor, proximity-checked against the bus.
+    pda_headers = {"X-Role": "conductor", "X-Actor": "cond-1"}
+    near = _location(vehicle_id, "pda-1")
+    near["latitude"], near["longitude"] = 13.6205, 123.1905  # ~80 m from bus fix
+    resp = client.post("/v1/device/location", json=near, headers=pda_headers)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["position_kind"] == "conductor"
+    assert body["device_role"] == "conductor_pda"
+    assert body["proximity_status"] == "near_bus"
+    assert body["distance_to_bus_m"] < 1000
 
-    # Store layer enforces the same rule if a caller bypasses the route.
+    # The bus marker did not move: PDA fix never touches vehicle telemetry.
+    current = store.vehicle_location_by_number(
+        store.get_vehicle(vehicle_id)["bus_number"]
+    )
+    assert current["location"]["latitude"] == pytest.approx(13.62)
+
+    # Far from the bus -> flagged (lost-device aid), still recorded.
+    far = _location(vehicle_id, "pda-1")
+    far.update({"latitude": 14.6, "longitude": 121.0, "event_id": "loc-pda-far"})
+    far_resp = client.post("/v1/device/location", json=far, headers=pda_headers).json()
+    assert far_resp["proximity_status"] == "far_from_bus"
+    assert far_resp["distance_to_bus_m"] > 1000
+
+    # Admin lost-device lookup returns the latest PDA fix.
+    lookup = client.get("/v1/devices/pda-1/location", headers=ADMIN)
+    assert lookup.status_code == 200
+    assert lookup.json()["latest_location"]["latitude"] == pytest.approx(14.6)
+    listing = client.get("/v1/conductor-devices/locations", headers=ADMIN).json()
+    assert [d["device"]["device_id"] for d in listing] == ["pda-1"]
+
+    # Store vehicle path still refuses PDA device ids (route delegates first).
     with pytest.raises(ValueError, match="device_role_mismatch"):
         store.record_location(
             vehicle_id=vehicle_id, latitude=13.62, longitude=123.19,

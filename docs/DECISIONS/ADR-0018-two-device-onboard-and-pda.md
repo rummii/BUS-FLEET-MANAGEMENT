@@ -36,15 +36,23 @@ the conductor carries around the bus.
   conductor; may use Wi-Fi/depot sync or its own SIM.
 - Runs the conductor workflow only: trip start/stop, stopover confirmation,
   board/alight counts, checkpoints, cash, and **printing walk-on QR tickets**.
-- **Never streams vehicle GPS.** If a registered PDA posts to
-  `/v1/device/location`, the backend rejects it (`403 device_role_mismatch`).
+- **Exception (amended):** the PDA may post its *own* position to
+  `/v1/device/location`, clearly labelled `position_kind: "conductor"`.
+  These fixes go to a separate table (`conductor_device_locations`), never
+  update `vehicle_current_location`, and are proximity-checked against the
+  bus's last fix at ingest (`near_bus` ≤ 1 km / `far_from_bus` /
+  `bus_location_not_recorded`). This lets admin locate a misplaced/lost PDA
+  (`GET /v1/devices/{id}/location`, `GET /v1/conductor-devices/locations`,
+  orange markers on the admin map) without ever confusing it for the bus.
 
 ### Backend enforcement (implemented)
 
 - `bus_devices` registry: one *active* `onboard_computer` and one active
   `conductor_pda` per vehicle (`POST/GET /v1/devices`, revoke endpoint).
 - Location intake checks role + vehicle binding for registered devices and
-  stamps `last_seen_at` on accepted fixes.
+  stamps `last_seen_at` on accepted fixes. Onboard fixes update the vehicle
+  position; PDA fixes update only the conductor stream (store-level
+  `record_location` still refuses PDA ids for the vehicle path).
 - Customer phones are a third, unrelated class: they only read the map/ETA
   and their own position never becomes bus telemetry.
 

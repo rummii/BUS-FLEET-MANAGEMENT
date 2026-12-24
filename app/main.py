@@ -589,12 +589,36 @@ async def device_location(payload: LocationIn, request: Request) -> dict[str, An
         if device is not None:
             if device["status"] != "active":
                 raise HTTPException(status_code=403, detail="device_revoked")
-            if device["role"] != "onboard_computer":
-                # Separation of duties by hardware: the conductor PDA never
-                # streams vehicle GPS — only the fixed onboard computer does.
-                raise HTTPException(status_code=403, detail="device_role_mismatch")
             if device["vehicle_id"] != payload.vehicle_id:
                 raise HTTPException(status_code=403, detail="device_vehicle_mismatch")
+            if device["role"] == "conductor_pda":
+                # ADR-0018 exception: a conductor PDA may report its OWN
+                # position (clearly labelled, proximity-checked against the
+                # bus) — it just never becomes the bus's position.
+                try:
+                    result = store.record_conductor_location(**payload.model_dump())
+                except ValueError as error:
+                    raise HTTPException(status_code=422, detail=str(error))
+                if result["inserted"]:
+                    await realtime_broadcast({
+                        "event_id": result["event_id"],
+                        "event_type": "conductor_device.location",
+                        "event_version": 1,
+                        "occurred_at": payload.timestamp or utc_now(),
+                        "received_at": payload.received_at or utc_now(),
+                        "source": payload.source or "conductor_pda",
+                        "vehicle_id": payload.vehicle_id,
+                        "trip_id": payload.trip_id,
+                        "payload": {
+                            "latitude": payload.latitude,
+                            "longitude": payload.longitude,
+                            "accuracy_meters": payload.accuracy_meters,
+                            "device_id": payload.device_id,
+                            "proximity_status": result["proximity_status"],
+                            "distance_to_bus_m": result["distance_to_bus_m"],
+                        },
+                    })
+                return result
     data = payload.model_dump()
     inserted, event_id = store.record_location(**data)
     if inserted:
@@ -619,7 +643,56 @@ async def device_location(payload: LocationIn, request: Request) -> dict[str, An
                 },
             }
         )
-    return {"inserted": inserted, "event_id": event_id, "duplicate": not inserted}
+    return {
+        "inserted": inserted,
+        "event_id": event_id,
+        "duplicate": not inserted,
+        "device_id": payload.device_id,
+        "device_role": "onboard_computer" if payload.device_id else None,
+        "position_kind": "vehicle",
+    }
+
+
+@app.get("/v1/devices/{device_id}/location")
+def device_latest_location(device_id: str, request: Request) -> dict[str, Any]:
+    """Admin lost-device lookup: a PDA's own latest fix (or None), never invented."""
+    require_role(request, {"conductor", "driver", "fleet_manager", "device", "operator", "admin", "viewer"})
+    device = store.get_bus_device(device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail="device not found")
+    if device["role"] == "conductor_pda":
+        latest = store.latest_conductor_location(device_id)
+        return {
+            "device_id": device_id,
+            "device_role": "conductor_pda",
+            "vehicle_id": device["vehicle_id"],
+            "position_kind": "conductor",
+            "latest_location": latest,
+            "unknowns": [] if latest else ["conductor_location_not_recorded"],
+        }
+    # Onboard computer: its position IS the vehicle's recorded position.
+    with store.connect() as conn:
+        row = conn.execute(
+            "SELECT latitude, longitude, timestamp, accuracy_meters, speed_meters_per_second, heading_degrees "
+            "FROM vehicle_current_location WHERE vehicle_id=?",
+            (device["vehicle_id"],),
+        ).fetchone()
+    latest = dict(row) if row else None
+    return {
+        "device_id": device_id,
+        "device_role": "onboard_computer",
+        "vehicle_id": device["vehicle_id"],
+        "position_kind": "vehicle",
+        "latest_location": latest,
+        "unknowns": [] if latest else ["vehicle_location_not_recorded"],
+    }
+
+
+@app.get("/v1/conductor-devices/locations")
+def conductor_device_locations(request: Request, vehicle_id: str | None = None) -> list[dict[str, Any]]:
+    """Latest fix per active conductor PDA — the admin misplaced/lost-device view."""
+    require_role(request, {"fleet_manager", "operator", "admin", "viewer"})
+    return store.latest_conductor_locations(vehicle_id=vehicle_id)
 
 
 @app.post("/v1/device/events")
