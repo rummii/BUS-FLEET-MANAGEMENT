@@ -181,9 +181,13 @@ function initMap() {
   }
   try {
     map = L.map('map', { center: [14.5547, 121.0244], zoom: 13 });
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap contributors',
-      maxZoom: 19
+    // CARTO Voyager basemap (OSM data): OSM's own tile servers block
+    // browser hotlinking with 403 "Access blocked"; CARTO serves browser
+    // apps with attribution and no key.
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
+      maxZoom: 19,
+      subdomains: 'abcd'
     }).addTo(map);
     setTimeout(() => { try { map.invalidateSize(); } catch (e) { /* ignore */ } }, 100);
     return true;

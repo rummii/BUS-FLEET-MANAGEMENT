@@ -267,8 +267,11 @@ class _BusMapPageState extends State<BusMapPage> {
                 onMapReady: _fitToBuses,
               ),
               children: [
+                // CARTO Voyager (OSM data): OSM tile servers 403-block
+                // some clients; CARTO serves apps with attribution, no key.
                 TileLayer(
-                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  urlTemplate: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
+                  subdomains: const ['a', 'b', 'c', 'd'],
                   userAgentPackageName: 'com.sandbox.bus_fleet_prototype',
                 ),
                 if (me != null)
@@ -279,7 +282,7 @@ class _BusMapPageState extends State<BusMapPage> {
                     ],
                   ),
                 MarkerLayer(markers: markers),
-                SimpleAttributionLayer.singleLink(text: 'OpenStreetMap contributors'),
+                SimpleAttributionLayer.singleLink(text: '© OpenStreetMap contributors © CARTO'),
               ],
             ),
           ),
