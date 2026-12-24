@@ -191,8 +191,6 @@ strong { font-weight: 600; }
 }
 .contact p { margin: 0 0 .45rem; }
 .contact a { color: var(--blue); }
-.contact-qr { display: inline-block; margin: .9rem 0 .6rem; padding: .6rem; background: #fff; border: 1px solid var(--line); border-radius: 12px; }
-.contact-qr img { display: block; width: 140px; height: 140px; }
 .muted { color: var(--muted); font-size: .86rem; }
 
 /* ---------- footer ---------- */
