@@ -91,7 +91,7 @@ code.id-value{font-size:.75rem;white-space:nowrap}
 }
 
 /* ---------- Map ---------- */
-#map{height:420px;width:100%;border:1px solid #d7deea;border-radius:8px;background:#dfe6ef}
+#map{height:min(320px,45vh);width:100%;border:1px solid #d7deea;border-radius:8px;background:#dfe6ef}
 .map-controls{display:flex;gap:.5rem;margin-top:.5rem}
 #map-status{max-height:none;overflow:visible;background:#eef2f7}
 
