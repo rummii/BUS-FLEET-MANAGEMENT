@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'api_service.dart';
 
@@ -118,6 +119,28 @@ class _BusMapPageState extends State<BusMapPage> {
   }
 
   String _clean(Object error) => error.toString().replaceFirst('Exception: ', '');
+
+  /// God's Eye View (self-hosted 3D globe) lives on the same host as the API,
+  /// port 4173. On a physical phone the API base is a LAN IP, so this keeps
+  /// working there too as long as GEV is bound beyond loopback.
+  Uri _globeUrl() {
+    final api = Uri.parse(widget.api.baseUrl);
+    return api.replace(port: 4173, path: '/');
+  }
+
+  Future<void> _openGlobe() async {
+    final url = _globeUrl();
+    try {
+      final ok = await launchUrl(url, mode: LaunchMode.externalApplication);
+      if (!ok && mounted) {
+        setState(() => _locationNote = 'Could not open the 3D globe at $url — is it running?');
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _locationNote = 'Could not open the 3D globe at $url — is it running?');
+      }
+    }
+  }
 
   List<Map<String, dynamic>> get _locatedBuses {
     final buses = (_live?['buses'] as List?) ?? [];
@@ -322,6 +345,13 @@ class _BusMapPageState extends State<BusMapPage> {
                 tooltip: 'Refresh live buses',
                 onPressed: _loading ? null : _loadLive,
                 child: const Icon(Icons.refresh),
+              ),
+              const SizedBox(height: 8),
+              FloatingActionButton.small(
+                heroTag: 'globe',
+                tooltip: 'View fleet on the 3D globe',
+                onPressed: _openGlobe,
+                child: const Icon(Icons.public),
               ),
             ],
           ),

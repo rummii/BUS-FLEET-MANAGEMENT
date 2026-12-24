@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "gods-eye-view": {
+      "command": "node",
+      "args": [
+        "<ABSOLUTE_PATH_TO_YOUR_GEV_CLONE>/server/mcp/stdio.js",
+        "--api-base",
+        "http://localhost:4173"
+      ]
+    }
+  }
+}

@@ -165,41 +165,94 @@ def require_role(request: Request, allowed: set[str], *, admin_override: bool = 
 # We adapt the existing store GPS data so the globe can display live bus positions
 # without any extra data pipeline — the proxy just reads from the same SQLite store.
 
+def _feed_slug(route_name: str) -> str:
+    slug = "".join(ch if ch.isalnum() else "-" for ch in route_name.lower())
+    return "-".join(part for part in slug.split("-") if part)[:64] or "route"
+
+
+# GEV feed ids must match /^[a-z0-9][a-z0-9-]{1,63}$/ (transitFeeds.js); route
+# names with spaces are carried as the feed/vehicle `name` and `routeId` label.
+GEV_FLEET_FEED_ID = "bus-fleet-ph"
+
+
 @app.get("/api/transit/feeds", include_in_schema=False)
 def transit_feeds() -> dict[str, Any]:
-    """Return one feed per route name so the globe can show per-route vehicle lists."""
-    from app.store import Store
-    store = Store()
+    """GEV-shape catalog: one feed per route plus the fleet-wide feed.
+
+    Shape follows GEV's `publicTransitCatalog`/`transitFeedFromCatalog`
+    contract (id, name, operator, region, center, loadRadiusKm, license...),
+    so a GEV build can ingest this catalog directly.
+    """
     with store.connect() as conn:
         rows = conn.execute(
             "SELECT DISTINCT route_name FROM scheduled_trips WHERE route_name IS NOT NULL"
         ).fetchall()
-    # Build feeds from distinct route names.
     feeds: list[dict[str, Any]] = [
-        {"id": row[0], "name": row[0], "operator": "Provincial Transport"} for row in rows
+        {
+            "id": _feed_slug(row[0]),
+            "name": row[0],
+            "operator": "Provincial Transport",
+            "region": "Bicol / NCR, Philippines",
+            "center": {"lat": 13.62, "lon": 123.19},
+            "loadRadiusKm": 450,
+            "license": "Sandbox synthetic data",
+            "licenseUrl": "https://app.godseyeview.ai/",
+            "attribution": "Provincial Transport (sandbox)",
+            "defaultMode": "bus",
+            "sourceUrl": "http://127.0.0.1:8000/api/transit/vehicles/fleet",
+        }
+        for row in rows
     ]
-    # Always include a fleet-wide feed so the globe has at least one source.
-    if not any(f["id"] == "fleet" for f in feeds):
-        feeds.insert(0, {"id": "fleet", "name": "All Routes", "operator": "Provincial Transport"})
+    feeds.insert(0, {
+        "id": GEV_FLEET_FEED_ID,
+        "name": "Provincial Bus Fleet (sandbox)",
+        "operator": "Provincial Transport",
+        "region": "Bicol / NCR, Philippines",
+        "center": {"lat": 13.62, "lon": 123.19},
+        "loadRadiusKm": 450,
+        "license": "Sandbox synthetic data",
+        "licenseUrl": "https://app.godseyeview.ai/",
+        "attribution": "Provincial Transport (sandbox)",
+        "defaultMode": "bus",
+        "sourceUrl": "http://127.0.0.1:8000/api/transit/vehicles/fleet",
+    })
     return {"feeds": feeds}
 
 
 @app.get("/api/transit/vehicles/{feed_id}", include_in_schema=False)
 def transit_vehicles(feed_id: str) -> dict[str, Any]:
-    """Return vehicle positions for the given feed (route name or 'fleet')."""
-    from app.store import Store
-    store = Store()
+    """GEV snapshot shape for one feed (route slug, route name, or 'fleet').
+
+    Vehicles without a recorded fix are NOT drawn (GEV needs numeric
+    lat/lon); they are counted in `unknowns` instead of being given an
+    invented point. Recorded fixes are map-matched to the route corridor
+    (see app.routemap) and labelled; the raw fix is kept alongside.
+    """
+    import time as _time
+
+    from .routemap import match_fix
+
     with store.connect() as conn:
-        if feed_id == "fleet":
-            # All active buses across every route.
+        known = conn.execute(
+            "SELECT DISTINCT route_name FROM scheduled_trips WHERE route_name IS NOT NULL"
+        ).fetchall()
+        route_by_slug = {_feed_slug(r[0]): r[0] for r in known}
+        route_name: str | None = None
+        if feed_id not in (GEV_FLEET_FEED_ID, "fleet"):
+            route_name = route_by_slug.get(feed_id) or (feed_id if feed_id in route_by_slug.values() else None)
+            if route_name is None and feed_id not in route_by_slug:
+                # Accept a raw route name too (URL-decoded by FastAPI).
+                route_name = feed_id if any(r[0] == feed_id for r in known) else None
+                if route_name is None:
+                    raise HTTPException(status_code=404, detail="unknown transit feed")
+        if route_name is None:
             rows = conn.execute(
                 """
                 SELECT t.trip_id, t.vehicle_id, t.route_name,
                        v.bus_number, v.plate_number,
                        l.latitude, l.longitude,
                        l.speed_meters_per_second, l.heading_degrees,
-                       l.timestamp AS location_at,
-                       l.accuracy_meters
+                       l.timestamp AS location_at, l.accuracy_meters
                 FROM trips t
                 LEFT JOIN vehicles v ON v.vehicle_id = t.vehicle_id
                 LEFT JOIN vehicle_current_location l ON l.vehicle_id = t.vehicle_id
@@ -208,50 +261,78 @@ def transit_vehicles(feed_id: str) -> dict[str, Any]:
                 """
             ).fetchall()
         else:
-            # Buses on this specific route (feed_id = route_name).
             rows = conn.execute(
                 """
                 SELECT t.trip_id, t.vehicle_id, t.route_name,
                        v.bus_number, v.plate_number,
                        l.latitude, l.longitude,
                        l.speed_meters_per_second, l.heading_degrees,
-                       l.timestamp AS location_at,
-                       l.accuracy_meters
+                       l.timestamp AS location_at, l.accuracy_meters
                 FROM trips t
                 LEFT JOIN vehicles v ON v.vehicle_id = t.vehicle_id
                 LEFT JOIN vehicle_current_location l ON l.vehicle_id = t.vehicle_id
                 WHERE t.route_name = ? AND t.status='active'
                 ORDER BY t.started_at DESC
                 """,
-                (feed_id,),
+                (route_name,),
             ).fetchall()
 
     vehicles: list[dict[str, Any]] = []
+    unknowns: list[str] = []
+    seen_vehicles: set[str] = set()
     for row in rows:
-        # sqlite3.Row supports both index and attribute access; use [] for safety.
-        lat = row["latitude"] if row["latitude"] is not None else None
-        lon = row["longitude"] if row["longitude"] is not None else None
-        has_location = lat is not None and lon is not None
-        label = row["bus_number"] or row["vehicle_id"] or "?"
-        # God's Eye View expects: id, lat, lon, bearing (optional), and optionally
-        # routeId, tripId, routeType, speedMps.
-        vehicle: dict[str, Any] = {
-            "id": row["vehicle_id"] or row["trip_id"],
-            "lat": lat,
-            "lon": lon,
-            "bearing": row["heading_degrees"] if row["heading_degrees"] is not None else None,  # degrees True North
+        vehicle_id = row["vehicle_id"] or row["trip_id"]
+        if vehicle_id in seen_vehicles:
+            continue  # one marker per vehicle, even if an old trip row lingers
+        seen_vehicles.add(vehicle_id)
+        lat, lon = row["latitude"], row["longitude"]
+        label = row["bus_number"] or row["plate_number"] or vehicle_id
+        if lat is None or lon is None:
+            unknowns.append(f"location_not_recorded: {label}")
+            continue
+        matched = match_fix(float(lat), float(lon), row["route_name"])
+        ts_epoch: int | None = None
+        if row["location_at"]:
+            try:
+                from .domain import parse_timestamp
+
+                ts_epoch = int(parse_timestamp(str(row["location_at"])).timestamp())
+            except Exception:
+                ts_epoch = None
+        vehicles.append({
+            "id": vehicle_id,
+            "label": label,
+            "lat": matched["latitude"],
+            "lon": matched["longitude"],
+            "bearing": row["heading_degrees"],
             "routeId": row["route_name"],
             "tripId": row["trip_id"],
-            "routeType": 3,  # default to heavy rail / bus type; GEV will ignore if unknown
-            "speedMps": row["speed_meters_per_second"] if row["speed_meters_per_second"] is not None else None,
-        }
-        if not has_location:
-            # Still include the vehicle so the globe shows it as "no location recorded"
-            # rather than omitting it; the UI will display "location_not_recorded".
-            vehicle["id"] = f"{vehicle['id']}_noloc"
-        vehicles.append(vehicle)
+            "routeType": 3,  # GTFS basic type 3 = bus
+            "speedMps": row["speed_meters_per_second"],
+            "timestamp": ts_epoch,
+            "timestampSource": "vehicle",
+            "positionSource": "gps",
+            "mapMatched": matched["map_matched"],
+            "snapDistanceM": matched["snap_distance_m"],
+            "recordedLat": matched["recorded_latitude"],
+            "recordedLon": matched["recorded_longitude"],
+            "accuracyM": row["accuracy_meters"],
+        })
 
-    return {"vehicles": vehicles}
+    now_ms = int(_time.time() * 1000)
+    return {
+        "feedId": feed_id,
+        "name": route_name or "Provincial Bus Fleet (sandbox)",
+        "fetchedAt": now_ms,
+        "feedTimestamp": max((v["timestamp"] for v in vehicles if v["timestamp"]), default=None),
+        "version": "sandbox-1",
+        "entityCount": len(vehicles) + len(unknowns),
+        "truncated": False,
+        "count": len(vehicles),
+        "vehicles": vehicles,
+        "unknowns": unknowns,
+        "unknownCount": len(unknowns),
+    }
 
 
 # ---------- root + health + contracts ----------

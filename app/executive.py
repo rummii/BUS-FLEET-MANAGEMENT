@@ -7,6 +7,7 @@ unknown ("Not recorded"), never zero and never invented.
 """
 from __future__ import annotations
 
+import os
 import re
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -65,6 +66,7 @@ class ExecutiveAssistant:
             f"{len(active)} active trip{'s' if len(active) != 1 else ''} on the road right now.",
             f"{len(today_scheduled)} scheduled trip{'s' if len(today_scheduled) != 1 else ''} dated today ({today}).",
             "Buses by status: " + (", ".join(f"{key} {value}" for key, value in sorted(by_status.items())) or "Not recorded") + ".",
+            self.globe_line(),
         ]
         return {"lines": lines, "counts": {"active_trips": len(active), "scheduled_today": len(today_scheduled), "vehicles": len(vehicles)}, "raw_keys": ["trips", "vehicles", "scheduled_trips"]}
 
@@ -118,6 +120,11 @@ class ExecutiveAssistant:
             lines.append("Needs attention: " + names + ("…" if len(due) > 5 else "") + ".")
         return {"lines": lines, "counts": {"components": len(roster), "due": len(due), "overdue": len(overdue), "open_work_orders": len(open_orders)}, "raw_keys": ["service_roster", "work_orders"]}
 
+    @staticmethod
+    def globe_line() -> str:
+        base = os.getenv("BUS_FLEET_GEV_URL", "http://127.0.0.1:4173").rstrip("/")
+        return f"See the live fleet on the 3D globe: {base} (Transit feed: Provincial Bus Fleet)."
+
     def fleet(self) -> dict[str, Any]:
         vehicles = self.store.list_vehicles()
         by_status: dict[str, int] = {}
@@ -126,6 +133,7 @@ class ExecutiveAssistant:
             by_status[key] = by_status.get(key, 0) + 1
         lines = [f"{len(vehicles)} buses registered."]
         lines += [f"  · {key}: {value}" for key, value in sorted(by_status.items())] or ["Status not recorded."]
+        lines.append(self.globe_line())
         return {"lines": lines, "counts": {"vehicles": len(vehicles)}, "raw_keys": ["vehicles"]}
 
     def bookings(self) -> dict[str, Any]:
@@ -159,7 +167,7 @@ class ExecutiveAssistant:
         ("bookings", ("booking", "reservation", "passenger", "ticket", "seat")),
         ("finance", ("finance", "accounting", "ledger", "balance", "reconcil", "journal", "profit", "loss")),
         ("fleet", ("bus", "buses", "fleet", "vehicle", "vehicles")),
-        ("routes_today", ("route", "routes", "status", "today", "running", "active trip", "on the road", "operations", "operational")),
+        ("routes_today", ("route", "routes", "status", "today", "running", "active trip", "on the road", "operations", "operational", "globe", "map", "where are", "location", "live")),
     ]
 
     def detect_intent(self, question: str) -> str:

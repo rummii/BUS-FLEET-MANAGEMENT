@@ -1,0 +1,90 @@
+﻿diff --git a/src/data/transitFeeds.js b/src/data/transitFeeds.js
+index fe931ba..e325ddc 100644
+--- a/src/data/transitFeeds.js
++++ b/src/data/transitFeeds.js
+@@ -952,6 +952,25 @@ function transitFeed(fields) {
+  * and a feed whose trains the Rail layer draws drops them.
+  */
+ export const TRANSIT_FEED_REGISTRY = Object.freeze([
++  // Local sandbox addition (bus-fleet-prototype): our own fleet API serves a
++  // GEV-shaped JSON snapshot instead of GTFS-RT protobuf. `jsonUpstream` is
++  // loopback-only by construction in transitService.js; never point this at a
++  // public URL. See integrations/gods-eye-view/README.md in the bus-fleet repo.
++  Object.freeze({
++    id: 'bus-fleet-ph',
++    name: 'Provincial Bus Fleet (sandbox)',
++    operator: 'Provincial Transport',
++    region: 'Bicol / NCR, Philippines',
++    center: Object.freeze({ lat: 13.62, lon: 123.19 }),
++    loadRadiusKm: 450,
++    url: 'http://127.0.0.1:8000/api/transit/vehicles/fleet',
++    jsonUpstream: 'http://127.0.0.1:8000/api/transit/vehicles/fleet',
++    license: 'Sandbox synthetic data',
++    licenseUrl: 'https://app.godseyeview.ai/',
++    attribution: 'Provincial Transport (sandbox)',
++    defaultEnabled: true,
++    defaultMode: 'bus',
++  }),
+   Object.freeze({
+     id: 'mbta',
+     historyRetention: true,
+diff --git a/src/sources/transitService.js b/src/sources/transitService.js
+index 328b827..bc333be 100644
+--- a/src/sources/transitService.js
++++ b/src/sources/transitService.js
+@@ -149,6 +149,55 @@ export function createTransitService({ fetchImpl = fetch } = {}) {
+       TRANSIT_PROXY_TIMEOUT_MS,
+     );
+     const previous = cache.get(feed.id);
++    // Local sandbox feeds (bus-fleet-prototype): the operator's own API
++    // already returns the decoded snapshot shape, so there is no protobuf
++    // to decode and no public upstream to protect. Loopback only: a
++    // jsonUpstream that is not 127.0.0.1/localhost is refused.
++    if (feed.jsonUpstream) {
++      try {
++        const upstream = new URL(feed.jsonUpstream);
++        if (!['127.0.0.1', 'localhost', '::1'].includes(upstream.hostname)) {
++          throw new Error('jsonUpstream must be loopback');
++        }
++        const response = await fetchImpl(upstream.toString(), {
++          signal: controller.signal,
++          headers: { Accept: 'application/json' },
++        });
++        if (!response.ok) throw new Error(`upstream HTTP ${response.status}`);
++        const data = await response.json();
++        const vehicles = (Array.isArray(data?.vehicles) ? data.vehicles : []).filter(
++          (v) => Number.isFinite(v?.lat) && Number.isFinite(v?.lon),
++        );
++        const snapshot = {
++          feedId: feed.id,
++          name: feed.name,
++          fetchedAt: now,
++          feedTimestamp: Number.isFinite(data?.feedTimestamp) ? data.feedTimestamp : null,
++          version: 'sandbox-1',
++          entityCount: vehicles.length,
++          truncated: false,
++          count: vehicles.length,
++          vehicles,
++        };
++        if (closed) throw new Error('Transit provider closed');
++        history.ingest(feed, snapshot.vehicles, Date.now());
++        const entry = {
++          at: snapshot.fetchedAt,
++          contactedAt: snapshot.fetchedAt,
++          body: JSON.stringify(snapshot),
++          host: upstream.hostname,
++          etag: null,
++          lastModified: null,
++        };
++        cache.set(feed.id, entry);
++        cooldown.delete(feed.id);
++        return entry;
++      } finally {
++        clearTimeout(timeout);
++        controller.abort();
++        controllers.delete(controller);
++      }
++    }
+     try {
+       const { response, finalUrl } = await fetchTransitFeed(
+         feed,
