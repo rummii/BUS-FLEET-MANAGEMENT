@@ -351,27 +351,81 @@ function connectMapWS() {
   ws.onerror = reset;
 }
 
+// ---------- Dashboard — plain-language helpers ----------
+function friendlyDate(value) {
+  if (!value) return 'Not recorded';
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return 'Not recorded';
+  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+function humanWords(code) {
+  if (!code) return 'Not recorded';
+  const words = String(code).replace(/[_-]+/g, ' ').trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Not recorded';
+}
+
+function busLabel(t, vehiclesById) {
+  if (t.bus_number) return t.bus_number;
+  if (vehiclesById && t.vehicle_id && vehiclesById[t.vehicle_id]) return vehiclesById[t.vehicle_id];
+  return 'Bus (number not recorded)';
+}
+
+function conductorLabel(id) {
+  if (!id) return 'Not recorded';
+  const cleaned = String(id).replace(/^conductor[-_ ]?/i, '').replace(/[-_]+/g, ' ').trim();
+  if (!cleaned) return 'Not recorded';
+  return cleaned.replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function statusLabel(status) {
+  const map = { active: 'On the road', completed: 'Finished', cancelled: 'Cancelled', scheduled: 'Scheduled' };
+  return map[status] || humanWords(status);
+}
+
+function shortTripLabel(t) {
+  const parts = [];
+  if (t.route_name) parts.push(t.route_name);
+  const when = friendlyDate(t.started_at || t.ended_at || t.created_at);
+  if (when !== 'Not recorded') parts.push(when);
+  return parts.length ? parts.join(' · ') : 'Trip (details not recorded)';
+}
+
+async function vehiclesByIdMap() {
+  try {
+    const vehicles = await api('/v1/vehicles');
+    const map = {};
+    if (Array.isArray(vehicles)) {
+      for (const v of vehicles) if (v.vehicle_id && v.bus_number) map[v.vehicle_id] = v.bus_number;
+    }
+    return map;
+  } catch (e) { return {}; }
+}
+
 // ---------- Dashboard — Active Trips ----------
-function renderTripList(trips) {
+function renderTripList(trips, vehiclesById) {
   if (!Array.isArray(trips)) return render(trips);
-  if (!trips.length) return '<p class="unknown">No active trips. Unknown is not zero.</p>';
+  if (!trips.length) return '<p class="unknown">No buses are on the road right now.</p>';
   return '<table class="data-table"><thead><tr>' +
-    '<th>Bus / Vehicle</th><th>Route</th><th>Conductor</th><th>Started</th><th>Status</th>' +
+    '<th>Bus</th><th>Route</th><th>Conductor</th><th>Left the depot</th><th>Status</th>' +
     '</tr></thead><tbody>' +
     trips.map(t =>
-      '<tr><td>' + escapeHtml(t.vehicle_id || '') + '</td>' +
-      '<td>' + escapeHtml(t.route_name || '—') + '</td>' +
-      '<td>' + escapeHtml(t.conductor_id || '—') + '</td>' +
-      '<td>' + escapeHtml(t.started_at || '—') + '</td>' +
-      '<td>' + escapeHtml(t.status || '') + '</td></tr>'
+      '<tr><td>' + escapeHtml(busLabel(t, vehiclesById)) + '</td>' +
+      '<td>' + escapeHtml(t.route_name || 'Not recorded') + '</td>' +
+      '<td>' + escapeHtml(conductorLabel(t.conductor_id)) + '</td>' +
+      '<td>' + escapeHtml(friendlyDate(t.started_at)) + '</td>' +
+      '<td>' + escapeHtml(statusLabel(t.status)) + '</td></tr>'
     ).join('') +
     '</tbody></table>';
 }
 
 async function loadDashboardTrips() {
   try {
-    const trips = await api('/v1/trips?status=active');
-    outputHtml('trips-dash', renderTripList(trips));
+    const [trips, vehiclesById] = await Promise.all([
+      api('/v1/trips?status=active'),
+      vehiclesByIdMap(),
+    ]);
+    outputHtml('trips-dash', renderTripList(trips, vehiclesById));
   } catch (err) {
     console.error('loadDashboardTrips failed:', err);
     output('trips-dash', { error: err.message });
@@ -385,8 +439,9 @@ async function loadDashboardRevenue() {
     if (!Array.isArray(vehicles)) throw new Error('Unexpected /v1/vehicles response');
     const rows = [];
     for (const v of vehicles) {
-      let totalCash = 0;
+      let totalCash = null;
       let tripsWithRecon = 0;
+      let currency = null;
       let trips = [];
       try {
         trips = await api('/v1/trips?vehicle_id=' + encodeURIComponent(v.vehicle_id) + '&status=completed');
@@ -394,28 +449,38 @@ async function loadDashboardRevenue() {
       for (const t of trips) {
         try {
           const recons = await api('/v1/trips/' + encodeURIComponent(t.trip_id) + '/reconciliation');
-          if (recons && recons.remitted_cash_minor) {
-            totalCash += recons.remitted_cash_minor;
+          if (recons && recons.remitted_cash_minor != null) {
+            totalCash = (totalCash || 0) + recons.remitted_cash_minor;
             tripsWithRecon += 1;
+            if (recons.currency) currency = recons.currency;
           }
         } catch (e) { /* unknown stays unknown */ }
       }
       rows.push({
-        bus: v.bus_number || v.vehicle_id,
+        bus: v.bus_number || 'Bus (number not recorded)',
         completed_trips: trips.length,
         remitted_cash_minor: totalCash,
-        trips_with_reconciliation: tripsWithRecon
+        trips_with_reconciliation: tripsWithRecon,
+        currency: currency || 'PHP'
       });
     }
+    const moneyText = (minor, currency) => {
+      if (minor == null) return 'Not recorded';
+      try {
+        return new Intl.NumberFormat(undefined, { style: 'currency', currency: currency || 'PHP' }).format(minor / 100);
+      } catch (e) { return (minor / 100).toFixed(2) + ' ' + (currency || 'PHP'); }
+    };
+    const countText = (n) => n === 0 ? 'None yet' : String(n);
     outputHtml('revenue-dash', '<table class="data-table"><thead><tr>' +
-      '<th>Bus</th><th>Completed Trips</th><th>Remitted (minor)</th><th>Reconciled Trips</th>' +
+      '<th>Bus</th><th>Finished trips</th><th>Cash handed in</th><th>Trips checked</th>' +
       '</tr></thead><tbody>' +
       rows.map(r =>
         '<tr><td>' + escapeHtml(r.bus) + '</td>' +
-        '<td>' + r.completed_trips + '</td>' +
-        '<td>' + r.remitted_cash_minor + '</td>' +
-        '<td>' + r.trips_with_reconciliation + '</td></tr>'
-      ).join('') + '</tbody></table>');
+        '<td>' + escapeHtml(countText(r.completed_trips)) + '</td>' +
+        '<td>' + escapeHtml(moneyText(r.remitted_cash_minor, r.currency)) + '</td>' +
+        '<td>' + escapeHtml(r.trips_with_reconciliation ? countText(r.trips_with_reconciliation) : 'Not recorded') + '</td></tr>'
+      ).join('') + '</tbody></table>' +
+      '<p class="unknown">Cash handed in is what conductors have remitted so far — not profit.</p>');
   } catch (err) {
     console.error('loadDashboardRevenue failed:', err);
     output('revenue-dash', { error: err.message });
@@ -434,22 +499,24 @@ async function loadDashboardAlerts() {
         const issues = [].concat(r.issues || [], r.mismatch_flags || [], r.source_disagreement || []);
         const unknowns = r.unknowns || [];
         if (issues.length || unknowns.length) {
-          alerts.push({ trip_id: t.trip_id, issues, unknowns, revenue_status: r.revenue_status });
+          alerts.push({ label: shortTripLabel(t), issues, unknowns, revenue_status: r.revenue_status });
         }
       } catch (e) { /* skip trip with no reconciliation data */ }
     }
     if (!alerts.length) {
-      outputHtml('alerts-dash', '<p class="unknown">No exceptions in the last ' + trips.length + ' completed trips. Unknown is not zero.</p>');
+      outputHtml('alerts-dash', '<p class="unknown">' + (trips.length
+        ? 'All clear — nothing needs attention in the last ' + trips.length + ' finished trip' + (trips.length === 1 ? '' : 's') + '.'
+        : 'No finished trips yet, so there is nothing to check.') + '</p>');
       return;
     }
     outputHtml('alerts-dash', '<table class="data-table"><thead><tr>' +
-      '<th>Trip</th><th>Issues</th><th>Unknowns</th><th>Revenue Status</th>' +
+      '<th>Trip</th><th>Needs attention</th><th>Missing information</th><th>Cash status</th>' +
       '</tr></thead><tbody>' +
       alerts.map(a =>
-        '<tr><td>' + escapeHtml(a.trip_id) + '</td>' +
-        '<td>' + escapeHtml(a.issues.length ? a.issues.join(', ') : '—') + '</td>' +
-        '<td>' + escapeHtml(a.unknowns.length ? a.unknowns.join(', ') : '—') + '</td>' +
-        '<td>' + escapeHtml(a.revenue_status || '—') + '</td></tr>'
+        '<tr><td>' + escapeHtml(a.label) + '</td>' +
+        '<td>' + escapeHtml(a.issues.length ? a.issues.map(humanWords).join('; ') : 'Nothing') + '</td>' +
+        '<td>' + escapeHtml(a.unknowns.length ? a.unknowns.map(humanWords).join('; ') : 'Nothing missing') + '</td>' +
+        '<td>' + escapeHtml(a.revenue_status ? humanWords(a.revenue_status) : 'Not recorded') + '</td></tr>'
       ).join('') + '</tbody></table>');
   } catch (err) {
     console.error('loadDashboardAlerts failed:', err);

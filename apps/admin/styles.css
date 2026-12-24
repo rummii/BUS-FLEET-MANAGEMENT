@@ -31,7 +31,10 @@
 
 /* ---------- Dashboard Grid ---------- */
 .dashboard-grid{display:grid;grid-template-columns:2fr 1fr 1fr;gap:1rem}
-.dashboard-block{background:white;border:1px solid #d7deea;border-radius:12px;padding:1rem}
+.dashboard-block{background:white;border:1px solid #d7deea;border-radius:12px;padding:.75rem}
+.dashboard-block .result{max-height:190px;padding:.5rem .6rem;font-size:.85rem}
+.dashboard-block .data-table{font-size:.82rem}
+.dashboard-block .data-table th,.dashboard-block .data-table td{padding:.3rem .4rem}
 .map-main{grid-column:1 / -1}
 .block-title{margin:0 0 .75rem;font-size:1rem;font-weight:600}
 .result{overflow:auto;max-height:300px;border:1px solid #e4e7ec;padding:.75rem;margin:.75rem 0;background:#fbfcfe}
