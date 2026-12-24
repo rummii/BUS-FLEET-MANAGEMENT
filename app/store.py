@@ -686,6 +686,26 @@ CREATE TABLE IF NOT EXISTS nvrs (
 CREATE INDEX IF NOT EXISTS idx_nvr_status ON nvrs(status);
 CREATE INDEX IF NOT EXISTS idx_nvr_vehicle ON nvrs(vehicle_id);
 
+CREATE TABLE IF NOT EXISTS bus_devices (
+    device_id TEXT PRIMARY KEY,
+    vehicle_id TEXT NOT NULL REFERENCES vehicles(vehicle_id),
+    role TEXT NOT NULL CHECK(role IN ('onboard_computer','conductor_pda')),
+    label TEXT,
+    printer_model TEXT,
+    firmware_version TEXT,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked')),
+    last_seen_at TEXT,
+    last_battery_percent REAL,
+    last_temperature_c REAL,
+    last_network_type TEXT,
+    provisioned_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_bus_device_active_vehicle_role
+    ON bus_devices(vehicle_id, role) WHERE status='active';
+CREATE INDEX IF NOT EXISTS idx_bus_devices_vehicle ON bus_devices(vehicle_id);
+
 CREATE TABLE IF NOT EXISTS nvr_cameras (
     camera_id TEXT PRIMARY KEY,
     nvr_id TEXT REFERENCES nvrs(nvr_id),
@@ -2651,6 +2671,96 @@ class Store:
         LEFT JOIN scheduled_trips s ON s.trip_id=a.trip_id
     """
 
+    # ---------- bus devices (onboard computer + conductor PDA) ----------
+
+    BUS_DEVICE_ROLES = ("onboard_computer", "conductor_pda")
+
+    def register_bus_device(
+        self,
+        *,
+        device_id: str | None = None,
+        vehicle_id: str,
+        role: str,
+        label: str | None = None,
+        printer_model: str | None = None,
+        firmware_version: str | None = None,
+    ) -> dict[str, Any]:
+        """Provision one fixed onboard computer OR conductor PDA per vehicle.
+
+        Exactly one active device per (vehicle, role) is enforced by a
+        partial unique index; registering a replacement revokes the old one.
+        """
+        if role not in self.BUS_DEVICE_ROLES:
+            raise ValueError("role must be onboard_computer or conductor_pda")
+        self.get_vehicle(vehicle_id)
+        device_id = device_id or new_id("device")
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "UPDATE bus_devices SET status='revoked',updated_at=? WHERE vehicle_id=? AND role=? AND status='active' AND device_id<>?",
+                    (now, vehicle_id, role, device_id),
+                )
+                existing = conn.execute("SELECT device_id FROM bus_devices WHERE device_id=?", (device_id,)).fetchone()
+                if existing:
+                    conn.execute(
+                        "UPDATE bus_devices SET vehicle_id=?,role=?,label=?,printer_model=?,firmware_version=?,status='active',provisioned_at=?,updated_at=? WHERE device_id=?",
+                        (vehicle_id, role, label, printer_model, firmware_version, now, now, device_id),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO bus_devices(device_id,vehicle_id,role,label,printer_model,firmware_version,status,provisioned_at,created_at,updated_at) VALUES(?,?,?,?,?,?,'active',?,?,?)",
+                        (device_id, vehicle_id, role, label, printer_model, firmware_version, now, now, now),
+                    )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return self.get_bus_device(device_id)
+
+    def get_bus_device(self, device_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM bus_devices WHERE device_id=?", (device_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_bus_devices(self, *, vehicle_id: str | None = None, role: str | None = None) -> list[dict[str, Any]]:
+        clauses, params = [], []
+        if vehicle_id:
+            clauses.append("vehicle_id=?"); params.append(vehicle_id)
+        if role:
+            clauses.append("role=?"); params.append(role)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self.connect() as conn:
+            rows = conn.execute(f"SELECT * FROM bus_devices{where} ORDER BY provisioned_at DESC", params).fetchall()
+        return [dict(r) for r in rows]
+
+    def touch_bus_device(self, device_id: str, *, battery_percent: float | None = None,
+                         temperature_c: float | None = None, network_type: str | None = None,
+                         at: str | None = None) -> dict[str, Any] | None:
+        now = at or utc_now()
+        with self._lock, self.connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE bus_devices SET last_seen_at=?,
+                    last_battery_percent=COALESCE(?,last_battery_percent),
+                    last_temperature_c=COALESCE(?,last_temperature_c),
+                    last_network_type=COALESCE(?,last_network_type),
+                    updated_at=?
+                WHERE device_id=? AND status='active'
+                """,
+                (now, battery_percent, temperature_c, network_type, now, device_id),
+            )
+            changed = cursor.rowcount == 1
+        return self.get_bus_device(device_id) if changed else None
+
+    def revoke_bus_device(self, device_id: str) -> dict[str, Any] | None:
+        now = utc_now()
+        with self._lock, self.connect() as conn:
+            cursor = conn.execute("UPDATE bus_devices SET status='revoked',updated_at=? WHERE device_id=?", (now, device_id))
+            changed = cursor.rowcount == 1
+        return self.get_bus_device(device_id) if changed else None
+
     def record_location(
         self,
         *,
@@ -2672,6 +2782,20 @@ class Store:
     ) -> tuple[bool, str]:
         if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
             raise ValueError("invalid latitude/longitude")
+        if device_id:
+            # Two-device separation: only the fixed onboard computer may
+            # stream vehicle GPS. A registered conductor PDA (or a device
+            # bound to another vehicle) is rejected. Unregistered devices
+            # are tolerated in the sandbox (marked via source) until
+            # production device auth lands.
+            device = self.get_bus_device(device_id)
+            if device is not None:
+                if device["status"] != "active":
+                    raise ValueError("device_revoked")
+                if device["role"] != "onboard_computer":
+                    raise ValueError("device_role_mismatch: conductor PDA cannot stream GPS")
+                if device["vehicle_id"] != vehicle_id:
+                    raise ValueError("device_vehicle_mismatch")
         if accuracy_meters is not None and accuracy_meters < 0:
             raise ValueError("accuracy_meters cannot be negative")
         if odometer is not None and odometer < 0:
@@ -2767,6 +2891,8 @@ class Store:
                 actor_type="device",
                 actor_id=device_id or source,
             )
+            if device_id:
+                self.touch_bus_device(device_id, at=received_at)
         return inserted, event_id
 
     def vehicle_location_by_number(self, bus_number: str, *, stale_after_seconds: int = 60) -> dict[str, Any]:

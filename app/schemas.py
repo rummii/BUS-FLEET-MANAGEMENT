@@ -217,6 +217,21 @@ class LocationIn(BaseModel):
     raw: dict[str, Any] | None = None
 
 
+class BusDeviceIn(BaseModel):
+    vehicle_id: str
+    role: str  # onboard_computer | conductor_pda
+    device_id: str | None = None
+    label: str | None = None
+    printer_model: str | None = None
+    firmware_version: str | None = None
+
+
+class DeviceHeartbeatIn(BaseModel):
+    battery_percent: float | None = Field(default=None, ge=0, le=100)
+    temperature_c: float | None = None
+    network_type: str | None = None
+
+
 class TripStartIn(BaseModel):
     vehicle_id: str
     conductor_id: str = "conductor-test"

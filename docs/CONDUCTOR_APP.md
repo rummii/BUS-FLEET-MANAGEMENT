@@ -1,5 +1,12 @@
 # Conductor app
 
+> **Clarified by ADR-0018 (two-device architecture).** The conductor works
+> from a **separate handheld PDA with thermal printer** (QR tickets printed
+> for walk-on passengers, QR scanning for check-in). The PDA never streams
+> vehicle GPS — that is the fixed **onboard computer's** sole job
+> (`CONSUMER_ANDROID.md`, `POST /v1/device/location`). Workflow step 3 below
+> ("Stream GPS") therefore belongs to the onboard computer, not this app.
+
 ## Workflow
 
 ```text

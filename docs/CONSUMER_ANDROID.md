@@ -1,5 +1,15 @@
 # Consumer Android onboard computer
 
+> **Clarified by ADR-0018 (two-device architecture).** The device in this
+> document is the **fixed onboard computer**: mounted near the driver
+> dashboard, on vehicle power with battery backup, its own data SIM, running
+> unattended. It streams GPS + device health to the backend
+> (`POST /v1/device/location`, `POST /v1/devices/{id}/heartbeat`) and is the
+> future gateway for CCTV/IoT events (`POST /v1/device/events`). It is **not**
+> the conductor's device: ticketing, counts and QR printing belong to the
+> **separate conductor PDA with thermal printer** (see `CONDUCTOR_APP.md`).
+> The backend rejects GPS from a registered PDA (`device_role_mismatch`).
+
 ## Recommended test setup
 
 ```text

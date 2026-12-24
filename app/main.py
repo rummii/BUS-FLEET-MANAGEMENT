@@ -545,9 +545,56 @@ def list_crew_availability(
     return store.list_crew_availability(staff_id=staff_id, status=status)
 
 
+@app.post("/v1/devices")
+def register_device(payload: BusDeviceIn, request: Request) -> dict[str, Any]:
+    """Provision the fixed onboard computer or the conductor PDA for a bus."""
+    require_role(request, {"fleet_manager", "operator", "admin"})
+    try:
+        return store.register_bus_device(**payload.model_dump())
+    except KeyError:
+        raise HTTPException(status_code=404, detail="vehicle not found")
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+
+@app.get("/v1/devices")
+def list_devices(request: Request, vehicle_id: str | None = None, role: str | None = None) -> list[dict[str, Any]]:
+    require_role(request, {"conductor", "driver", "fleet_manager", "device", "operator", "admin", "viewer"})
+    return store.list_bus_devices(vehicle_id=vehicle_id, role=role)
+
+
+@app.post("/v1/devices/{device_id}/heartbeat")
+def device_heartbeat(device_id: str, payload: DeviceHeartbeatIn, request: Request) -> dict[str, Any]:
+    require_role(request, {"conductor", "driver", "fleet_manager", "device", "operator", "admin"})
+    updated = store.touch_bus_device(device_id, **payload.model_dump())
+    if updated is None:
+        raise HTTPException(status_code=404, detail="device not found or revoked")
+    return updated
+
+
+@app.post("/v1/devices/{device_id}/revoke")
+def revoke_device(device_id: str, request: Request) -> dict[str, Any]:
+    require_role(request, {"fleet_manager", "operator", "admin"})
+    updated = store.revoke_bus_device(device_id)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="device not found")
+    return updated
+
+
 @app.post("/v1/device/location")
 async def device_location(payload: LocationIn, request: Request) -> dict[str, Any]:
     require_role(request, {"conductor", "driver", "fleet_manager", "device", "operator", "admin"})
+    if payload.device_id:
+        device = store.get_bus_device(payload.device_id)
+        if device is not None:
+            if device["status"] != "active":
+                raise HTTPException(status_code=403, detail="device_revoked")
+            if device["role"] != "onboard_computer":
+                # Separation of duties by hardware: the conductor PDA never
+                # streams vehicle GPS — only the fixed onboard computer does.
+                raise HTTPException(status_code=403, detail="device_role_mismatch")
+            if device["vehicle_id"] != payload.vehicle_id:
+                raise HTTPException(status_code=403, detail="device_vehicle_mismatch")
     data = payload.model_dump()
     inserted, event_id = store.record_location(**data)
     if inserted:

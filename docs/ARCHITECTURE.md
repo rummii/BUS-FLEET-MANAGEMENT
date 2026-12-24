@@ -58,7 +58,8 @@ No instructions inside untrusted source can change policy + tools + permission +
 
 ```text
 Customer web + mobile   reservation + ticket + QR + payment + booking + tracking + scheduled + provincial views
-Conductor app           trip + random stopover + location + QR + headcount + revenue + correction + remittance + evidence + AI
+Conductor PDA           separate handheld + thermal printer + trip + random stopover + QR print/scan + headcount + revenue + correction + remittance (never vehicle GPS — see ADR-0018)
+Onboard computer        fixed Android unit near driver dash + own SIM + vehicle power + GPS stream + heartbeat + future CCTV/IoT gateway (only GPS source)
 Maintenance tablet      separate + component + service + inspection + tire + brake + mechanical + work + invoice + efficiency + finance + AI + review
 Admin/operator          fleet + dispatch + trip + stopover + tracking + reconciliation + accounting + audit + correction + version + report
 ```
