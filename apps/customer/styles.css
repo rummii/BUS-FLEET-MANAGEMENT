@@ -222,6 +222,43 @@ ul { padding-left: var(--space-300); }
 .booking-badge-cancelled, .booking-badge-refunded, .booking-badge-expired { background: #fdecec; color: #9b1c1c; }
 .booking-card-qr { margin-top: var(--space-100); }
 
+/* Popular routes + live bus tracking (demo). */
+.popular-routes { max-width: 1200px; margin: var(--space-300) auto 0; }
+.popular-routes-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-200); margin-bottom: var(--space-100); }
+.popular-routes-head p { margin: 0; color: var(--color-muted); }
+.route-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-200); }
+.route-card { display: grid; gap: var(--space-50); text-align: left; padding: var(--space-200); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); color: var(--color-text); font-family: inherit; cursor: pointer; transition: border-color 150ms ease, box-shadow 150ms ease; }
+.route-card:hover, .route-card:focus-visible { border-color: var(--color-primary); box-shadow: 0 4px 14px rgba(23, 92, 211, 0.12); }
+.route-card-cities { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-75); font-size: 15px; }
+.route-card-arrow { color: var(--color-muted); }
+.route-card-meta { color: var(--color-muted); font-size: 13px; }
+.chip-row { display: flex; flex-wrap: wrap; gap: var(--space-75); align-items: center; margin: var(--space-200) 0 var(--space-100); }
+.chip-label { color: var(--color-muted); }
+.chip { border: 1px solid var(--color-border); border-radius: 999px; background: var(--color-surface); color: var(--color-primary); padding: var(--space-50) var(--space-100); font: inherit; font-size: 13px; cursor: pointer; }
+.chip:hover { border-color: var(--color-primary); background: var(--color-primary-soft); }
+.tracking-result { max-height: none; overflow: visible; background: var(--color-surface-soft); }
+.tracking-card { display: grid; gap: var(--space-200); }
+.tracking-card p { margin: 0; }
+.tracking-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-200); flex-wrap: wrap; }
+.tracking-pill { padding: var(--space-50) var(--space-100); border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--color-surface); border: 1px solid var(--color-border); color: var(--color-muted); }
+.tracking-pill-live { background: #e7f6ec; color: #0f6b3a; border-color: #bfe6cc; }
+.tracking-pill-idle { background: var(--color-primary-soft); color: var(--color-primary); border-color: #c7dafa; }
+.tracking-pill-stale { background: #fff3d6; color: #8a5a00; border-color: #f3dfae; }
+.tracking-pill-none { background: #fdecec; color: #9b1c1c; border-color: #f3c9c9; }
+.route-map { width: 100%; max-height: 320px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); }
+.route-line-shadow { stroke: #e4e7ec; stroke-width: 10; stroke-linecap: round; stroke-linejoin: round; }
+.route-line { stroke: var(--color-primary); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.route-point { fill: var(--color-primary); }
+.route-bus-dot { fill: #f79009; stroke: #ffffff; stroke-width: 3; }
+.route-bus-halo { fill: rgba(247, 144, 9, 0.22); }
+.route-label { font-family: var(--font-sans); font-size: 14px; fill: var(--color-muted); }
+.tracking-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-100); }
+.tracking-stats > div { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: var(--space-100); }
+.tracking-stats p { margin: 0; }
+.tracking-note { color: var(--color-muted); }
+@media (max-width: 900px) { .route-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .tracking-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .route-cards { grid-template-columns: 1fr; } .tracking-stats { grid-template-columns: 1fr; } }
+
 /* Print: only the ticket sheet, never the whole page. */
 .ticket-print { display: none; }
 @media print {

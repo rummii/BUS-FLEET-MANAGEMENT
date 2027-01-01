@@ -339,18 +339,39 @@ def transit_vehicles(feed_id: str) -> dict[str, Any]:
 
 @app.get("/", response_class=HTMLResponse)
 def root() -> str:
-    return """
-    <html><head><title>Bus Fleet Prototype Sandbox</title></head><body>
-    <h1>Bus Fleet Prototype Sandbox</h1>
-    <p>Sandbox only; no production connection. Conditional + evidence + review + verification required.</p>
-    <ul>
-      <li><a href="/customer/">Customer</a></li>
-      <li><a href="/conductor/">Conductor</a></li>
-      <li><a href="/maintenance/">Separate Fleet Efficiency &amp; Financial Control Maintenance Tablet</a></li>
-      <li><a href="/admin/">Operator + Auditor + Finance + Fleet + Dispatch</a></li>
-      <li><a href="/docs">OpenAPI</a></li>
-    </ul>
-    </body></html>
+    return """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bus Fleet Prototype Sandbox — Demo</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; background: #f5f7fb; color: #172033; }
+  main { max-width: 960px; margin: 0 auto; padding: 48px 20px 64px; }
+  .eyebrow { margin: 0 0 8px; font-size: 13px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: #175cd3; }
+  h1 { margin: 0 0 10px; font-size: clamp(28px, 4vw, 40px); line-height: 1.15; }
+  .lead { margin: 0 0 28px; max-width: 640px; color: #475467; font-size: 17px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  a.card { display: block; padding: 20px; border: 1px solid #d7deea; border-radius: 14px; background: #fff; color: inherit; text-decoration: none; box-shadow: 0 1px 2px rgba(16,24,40,.04); transition: border-color .15s, box-shadow .15s; }
+  a.card:hover, a.card:focus-visible { border-color: #175cd3; box-shadow: 0 6px 18px rgba(23,92,211,.14); }
+  .card h2 { margin: 0 0 6px; font-size: 18px; }
+  .card p { margin: 0; color: #475467; font-size: 14px; line-height: 1.5; }
+  .note { margin-top: 28px; padding: 14px 16px; border: 1px solid #f3dfae; border-radius: 12px; background: #fffaf0; color: #7a5200; font-size: 14px; }
+  .fine { margin-top: 16px; color: #667085; font-size: 13px; }
+</style></head>
+<body><main>
+  <p class="eyebrow">Demo environment · synthetic data</p>
+  <h1>Bus Fleet Prototype Sandbox</h1>
+  <p class="lead">Everything is clickable for a client walkthrough: search routes, book a seat, pay in sandbox, get a QR ticket, and watch buses move live on every seeded route.</p>
+  <div class="grid">
+    <a class="card" href="/customer/"><h2>Customer app</h2><p>Search routes, choose a seat, sandbox pay, QR ticket, print ticket, manage bookings, and track a live bus by number.</p></a>
+    <a class="card" href="/admin/"><h2>Operator dashboard</h2><p>Live fleet map, active trips, departure board, revenue, registry, and reports. Sandbox login: any username and password works.</p></a>
+    <a class="card" href="/conductor/"><h2>Conductor app</h2><p>Scan tickets, record stopovers, count passengers, and remit cash. Separate mobile-shaped sandbox tool.</p></a>
+    <a class="card" href="/maintenance/"><h2>Maintenance tablet</h2><p>Vehicle maintenance, work orders, and parts checklist in a tablet-shaped sandbox view.</p></a>
+    <a class="card" href="/docs"><h2>API docs</h2><p>OpenAPI reference for every sandbox endpoint behind the demo screens.</p></a>
+  </div>
+  <p class="note">Demo buses: PROV-101 to PROV-106. All trips, payments, positions, and names are synthetic. Live positions are clearly-labelled simulated GPS points for display — no real vehicles, no real payments, no production connection.</p>
+  <p class="fine">Conditional + evidence + review + verification required in production. See <a href="/health">/health</a> for service status.</p>
+</main></body></html>
     """
 
 
@@ -362,6 +383,24 @@ def favicon() -> Response:
 @app.get("/health")
 def health() -> dict[str, Any]:
     return {"status": "ok", "mode": "sandbox", "time": utc_now(), "production": False, "version": app.version}
+
+
+@app.get("/v1/routes")
+def list_routes() -> dict[str, Any]:
+    """Synthetic demo route catalogue with corridor polylines (for the web map/tracking)."""
+    from .routemap import DEMO_ROUTES, corridor_for, corridor_length_m
+
+    routes = []
+    for route in DEMO_ROUTES:
+        corridor = corridor_for(route["route_name"]) or []
+        routes.append(
+            {
+                **route,
+                "distance_km": round(corridor_length_m(corridor) / 1000.0, 1) if corridor else None,
+                "points": [[lat, lon] for lat, lon in corridor],
+            }
+        )
+    return {"routes": routes, "value_type": "synthetic demo routes", "production": False}
 
 
 @app.get("/v1/system/info")
@@ -1887,6 +1926,12 @@ def start_telegram_poller() -> None:
         seed_demo_if_empty(store)
     except Exception as error:  # demo nicety; never block boot
         print(f"[demo-seed] skipped: {type(error).__name__}: {error}")
+    try:
+        from .demo_live import start_demo_live_simulator
+
+        start_demo_live_simulator(store)
+    except Exception as error:  # demo nicety; never block boot
+        print(f"[demo-live] skipped: {type(error).__name__}: {error}")
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token or os.getenv("TELEGRAM_POLLING", "").strip().lower() not in {"1", "true", "yes"}:
         return

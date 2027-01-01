@@ -50,6 +50,14 @@
       <p class="caption-2 proof">Sandbox prototype · synthetic trips · server checked reservation rules</p>
     </div>
 
+    <section id="popular-routes" class="popular-routes" aria-labelledby="popular-routes-heading">
+      <div class="popular-routes-head">
+        <h2 id="popular-routes-heading" class="title-3">Popular routes</h2>
+        <p class="caption-2">Tap a route to see today's departures and fares. Demo schedules with synthetic data.</p>
+      </div>
+      <div id="route-cards" class="route-cards" aria-live="polite"></div>
+    </section>
+
     <form id="booking-search-form" class="booking-search" role="search" aria-label="Search scheduled trips">
       <div class="field field-origin">
         <label for="booking-origin" class="caption-3">From</label>
@@ -88,12 +96,13 @@
     <h2 id="tracking-heading" class="heading-4">Find a bus by number</h2>
     <form id="tracking-form" class="tracking-form">
       <label for="bus-number" class="caption-3">Bus number, fleet number, or registration alias</label>
-      <input id="bus-number" name="bus-number" required autocomplete="off" placeholder="e.g. PROV-001 or BF-101">
+      <input id="bus-number" name="bus-number" required autocomplete="off" placeholder="e.g. PROV-101 or P101">
       <button type="submit" class="button-md">Find live location</button>
     </form>
+    <div id="tracking-samples" class="chip-row" aria-label="Demo buses"></div>
     <div id="tracking-status" role="status" aria-live="polite"></div>
-    <div id="tracking-result" class="result"></div>
-    <p class="note body-6">No location is invented. No data, offline, stale, not found, accuracy, source, and last updated time remain visible. Coordinates and a non map list are available.</p>
+    <div id="tracking-result" class="result tracking-result"></div>
+    <p class="note body-6">Demo tracking uses clearly-labelled synthetic GPS positions that move along the route every few seconds. A bus without a recent fix is never shown at a guessed spot — no data, stale, and last updated time stay visible.</p>
   </section>
 
   <section id="booking-management" class="booking-management" aria-labelledby="booking-management-heading">

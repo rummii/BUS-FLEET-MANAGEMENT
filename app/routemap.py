@@ -58,12 +58,158 @@ CUBAO_TO_SAN_FERNANDO: list[tuple[float, float]] = [
     (15.030, 120.700),  # San Fernando, Pampanga
 ]
 
+CUBAO_TO_BATANGAS: list[tuple[float, float]] = [
+    (14.619, 121.052),  # Cubao, QC
+    (14.554, 121.024),  # EDSA / Makati
+    (14.466, 121.020),  # Pasay
+    (14.402, 121.055),  # Alabang
+    (14.300, 121.110),  # San Pedro, Laguna
+    (14.211, 121.163),  # Calamba
+    (14.109, 121.141),  # Santo Tomas, Batangas
+    (14.020, 121.120),  # Tanauan
+    (13.930, 121.110),  # Malvar
+    (13.860, 121.090),  # Lipa City
+    (13.790, 121.070),  # Ibaan
+    (13.756, 121.058),  # Batangas City
+]
+
+CUBAO_TO_LUCENA: list[tuple[float, float]] = [
+    (14.619, 121.052),  # Cubao, QC
+    (14.554, 121.024),  # EDSA / Makati
+    (14.466, 121.020),  # Pasay
+    (14.402, 121.055),  # Alabang
+    (14.300, 121.110),  # San Pedro, Laguna
+    (14.211, 121.163),  # Calamba
+    (14.109, 121.141),  # Santo Tomas, Batangas
+    (14.068, 121.325),  # San Pablo, Laguna
+    (14.030, 121.350),  # Tiaong, Quezon
+    (13.970, 121.470),  # Candelaria
+    (13.937, 121.617),  # Lucena
+]
+
+CUBAO_TO_BAGUIO: list[tuple[float, float]] = [
+    (14.619, 121.052),  # Cubao, QC
+    (14.656, 121.050),  # Kamuning / QC north
+    (14.730, 121.038),  # North EDSA / Balintawak
+    (14.790, 120.980),  # Valenzuela
+    (14.880, 120.850),  # Marilao, Bulacan
+    (15.000, 120.760),  # Balagtas
+    (15.100, 120.690),  # Malolos
+    (15.140, 120.650),  # Calumpit
+    (15.030, 120.700),  # Apalit / San Fernando, Pampanga
+    (15.180, 120.650),  # Angeles approach
+    (15.350, 120.620),  # Bamban, Tarlac
+    (15.485, 120.596),  # Tarlac City
+    (15.750, 120.570),  # Paniqui
+    (15.976, 120.571),  # Urdaneta, Pangasinan
+    (16.230, 120.490),  # Rosario, La Union
+    (16.323, 120.366),  # Agoo
+    (16.530, 120.328),  # Bauang
+    (16.440, 120.450),  # Naguilian road approach
+    (16.412, 120.593),  # Baguio City
+]
+
+EDSA_CUBAO_TO_OLONGAPO: list[tuple[float, float]] = [
+    (14.619, 121.052),  # Cubao, QC
+    (14.730, 121.038),  # North EDSA / Balintawak
+    (14.790, 120.980),  # Valenzuela
+    (14.830, 120.900),  # Meycauayan
+    (14.880, 120.850),  # Marilao
+    (14.940, 120.800),  # Bocaue
+    (15.000, 120.760),  # Balagtas
+    (15.100, 120.690),  # Malolos
+    (15.140, 120.650),  # Calumpit
+    (15.030, 120.700),  # Apalit / San Fernando, Pampanga
+    (14.960, 120.630),  # Lubao
+    (14.900, 120.540),  # Hermosa, Bataan
+    (14.870, 120.460),  # Dinalupihan
+    (14.870, 120.370),  # San Marcelino approach
+    (14.880, 120.280),  # Subic Bay
+    (14.829, 120.283),  # Olongapo City
+]
+
+# Demo routes offered on the customer site and seeded into the schedule.
+DEMO_ROUTES: list[dict[str, Any]] = [
+    {
+        "route_name": "EDSA Cubao to Legazpi",
+        "origin": "EDSA Cubao",
+        "destination": "Legazpi",
+        "duration_minutes": 720,
+        "fare_minor": 120000,
+        "currency": "PHP",
+        "operator": "Provincial Transport (demo)",
+        "bus_type": "Air-conditioned provincial bus",
+        "amenities": ["Air conditioning", "Wi-Fi", "USB charging"],
+    },
+    {
+        "route_name": "EDSA Cubao to San Fernando",
+        "origin": "EDSA Cubao",
+        "destination": "San Fernando",
+        "duration_minutes": 180,
+        "fare_minor": 22000,
+        "currency": "PHP",
+        "operator": "Provincial Transport (demo)",
+        "bus_type": "Air-conditioned provincial bus",
+        "amenities": ["Air conditioning", "Wi-Fi"],
+    },
+    {
+        "route_name": "EDSA Cubao to Batangas",
+        "origin": "EDSA Cubao",
+        "destination": "Batangas",
+        "duration_minutes": 150,
+        "fare_minor": 18000,
+        "currency": "PHP",
+        "operator": "Provincial Transport (demo)",
+        "bus_type": "Air-conditioned provincial bus",
+        "amenities": ["Air conditioning", "USB charging"],
+    },
+    {
+        "route_name": "EDSA Cubao to Lucena",
+        "origin": "EDSA Cubao",
+        "destination": "Lucena",
+        "duration_minutes": 210,
+        "fare_minor": 23000,
+        "currency": "PHP",
+        "operator": "Provincial Transport (demo)",
+        "bus_type": "Air-conditioned provincial bus",
+        "amenities": ["Air conditioning", "Wi-Fi"],
+    },
+    {
+        "route_name": "EDSA Cubao to Baguio",
+        "origin": "EDSA Cubao",
+        "destination": "Baguio",
+        "duration_minutes": 330,
+        "fare_minor": 75000,
+        "currency": "PHP",
+        "operator": "Provincial Transport (demo)",
+        "bus_type": "Air-conditioned provincial bus",
+        "amenities": ["Air conditioning", "Wi-Fi", "USB charging", "Reclining seats"],
+    },
+    {
+        "route_name": "EDSA Cubao to Olongapo",
+        "origin": "EDSA Cubao",
+        "destination": "Olongapo",
+        "duration_minutes": 180,
+        "fare_minor": 30000,
+        "currency": "PHP",
+        "operator": "Provincial Transport (demo)",
+        "bus_type": "Air-conditioned provincial bus",
+        "amenities": ["Air conditioning", "USB charging"],
+    },
+]
+
 # route_name (as stored on scheduled_trips / trips) -> corridor polyline.
+# Legacy names are kept so older sandbox databases keep snapping correctly.
 ROUTE_CORRIDORS: dict[str, list[tuple[float, float]]] = {
     "Cubao to Naga": CUBAO_TO_LEGAZPI,
     "Cubao to Legazpi": CUBAO_TO_LEGAZPI,
+    "EDSA Cubao to Legazpi": CUBAO_TO_LEGAZPI,
     "EDSA Cubao to San Fernando": CUBAO_TO_SAN_FERNANDO,
     "Cubao to San Fernando": CUBAO_TO_SAN_FERNANDO,
+    "EDSA Cubao to Batangas": CUBAO_TO_BATANGAS,
+    "EDSA Cubao to Lucena": CUBAO_TO_LUCENA,
+    "EDSA Cubao to Baguio": CUBAO_TO_BAGUIO,
+    "EDSA Cubao to Olongapo": EDSA_CUBAO_TO_OLONGAPO,
 }
 
 MAX_SNAP_M = 2500.0

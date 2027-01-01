@@ -13,6 +13,9 @@ let confirmation = null;
 let bookingLoading = false;
 let bookingError = '';
 let paymentReference = '';
+let routesCache = null;
+let trackingTimer = null;
+let trackedQuery = '';
 
 async function api(path, options = {}) {
   const response = await fetch(API + path, { ...options, headers: { ...HEADERS, ...(options.headers || {}) } });
@@ -524,17 +527,190 @@ function renderDateRail(selectedDate) {
   target.querySelectorAll('[data-date]').forEach(button => button.addEventListener('click', () => { document.getElementById('booking-date').value = button.dataset.date; searchTrips(); }));
 }
 
-// ---------- tracking ----------
-document.getElementById('tracking-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  const busNumber = document.getElementById('bus-number').value.trim();
-  const status = document.getElementById('tracking-status');
-  status.textContent = 'Checking authoritative backend…';
+// ---------- routes + live tracking ----------
+function formatDuration(minutes) {
+  const value = Number(minutes || 0);
+  if (!value) return 'Duration not recorded';
+  const hours = Math.floor(value / 60);
+  const mins = value % 60;
+  if (!hours) return mins + ' min';
+  return hours + 'h' + (mins ? ' ' + mins + 'm' : '');
+}
+
+async function ensureRoutes() {
+  if (routesCache) return routesCache;
   try {
-    const result = await api('/v1/buses/' + encodeURIComponent(busNumber) + '/location');
-    render('tracking-result', result);
-    status.textContent = result.tracking_status + (result.stale ? '; stale' : '') + (result.last_updated ? '; last updated ' + result.last_updated : '; no last updated time');
-  } catch (error) { status.textContent = 'Could not check location'; render('tracking-result', { tracking_status: 'no_data', error: error.message, unknown_not_zero: true }); }
+    const data = await api('/v1/routes');
+    routesCache = data.routes || [];
+  } catch (error) { routesCache = []; }
+  return routesCache;
+}
+
+function routeForName(name) {
+  if (!name || !routesCache) return null;
+  const low = String(name).toLowerCase();
+  return routesCache.find(route => route.route_name.toLowerCase() === low)
+    || routesCache.find(route => low.includes(route.destination.toLowerCase()) && low.includes('cubao'))
+    || routesCache.find(route => route.route_name.toLowerCase().includes(low))
+    || null;
+}
+
+async function loadRouteCards() {
+  const target = document.getElementById('route-cards');
+  if (!target) return;
+  const routes = await ensureRoutes();
+  if (!routes.length) {
+    target.innerHTML = '<p class="unknown">Routes could not be loaded right now.</p>';
+    return;
+  }
+  target.innerHTML = routes.map(route => `
+    <button type="button" class="route-card" data-route-origin="${escapeHtml(route.origin)}" data-route-destination="${escapeHtml(route.destination)}">
+      <span class="route-card-cities"><strong>${escapeHtml(route.origin)}</strong><span class="route-card-arrow">→</span><strong>${escapeHtml(route.destination)}</strong></span>
+      <span class="route-card-meta">${escapeHtml(formatDuration(route.duration_minutes))} · from ${money(route.fare_minor, route.currency || 'PHP')}</span>
+    </button>`).join('');
+  target.querySelectorAll('[data-route-origin]').forEach(button => button.addEventListener('click', () => {
+    document.getElementById('booking-origin').value = button.dataset.routeOrigin;
+    document.getElementById('booking-destination').value = button.dataset.routeDestination;
+    document.getElementById('booking-date').value = localDateString();
+    searchTrips();
+    document.getElementById('booking').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
+}
+
+function relativeAge(seconds) {
+  if (seconds == null) return 'Unknown';
+  const s = Math.max(0, Number(seconds));
+  if (s < 5) return 'just now';
+  if (s < 60) return Math.round(s) + 's ago';
+  if (s < 3600) return Math.round(s / 60) + ' min ago';
+  return Math.round(s / 3600) + 'h ago';
+}
+
+function renderRouteMap(route, lat, lon) {
+  const points = route?.points || [];
+  if (!points.length) return '';
+  const hasBus = lat != null && lon != null;
+  const lats = points.map(p => p[0]).concat(hasBus ? [lat] : []);
+  const lons = points.map(p => p[1]).concat(hasBus ? [lon] : []);
+  const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+  const minLon = Math.min(...lons), maxLon = Math.max(...lons);
+  const w = 640, h = 300, pad = 34;
+  const scale = Math.min((w - 2 * pad) / Math.max(maxLon - minLon, 1e-6), (h - 2 * pad) / Math.max(maxLat - minLat, 1e-6));
+  const x = value => pad + (value - minLon) * scale;
+  const y = value => h - pad - (value - minLat) * scale;
+  const poly = points.map(([la, lo]) => `${x(lo).toFixed(1)},${y(la).toFixed(1)}`).join(' ');
+  const start = points[0], end = points[points.length - 1];
+  const busX = hasBus ? x(lon).toFixed(1) : null;
+  const busY = hasBus ? y(lat).toFixed(1) : null;
+  return `<svg class="route-map" viewBox="0 0 ${w} ${h}" role="img" aria-label="Route map ${escapeHtml(route.origin)} to ${escapeHtml(route.destination)}">
+    <polyline class="route-line-shadow" points="${poly}" fill="none"/>
+    <polyline class="route-line" points="${poly}" fill="none"/>
+    <circle class="route-point" cx="${x(start[1]).toFixed(1)}" cy="${y(start[0]).toFixed(1)}" r="5"/>
+    <circle class="route-point" cx="${x(end[1]).toFixed(1)}" cy="${y(end[0]).toFixed(1)}" r="5"/>
+    <text class="route-label" x="${x(start[1]).toFixed(1)}" y="${(y(start[0]) + 20).toFixed(1)}" text-anchor="middle">${escapeHtml(route.origin)}</text>
+    <text class="route-label" x="${x(end[1]).toFixed(1)}" y="${(y(end[0]) - 12).toFixed(1)}" text-anchor="middle">${escapeHtml(route.destination)}</text>
+    ${hasBus ? `<circle class="route-bus-halo" cx="${busX}" cy="${busY}" r="18"/><circle class="route-bus-dot" cx="${busX}" cy="${busY}" r="9"/>` : ''}
+  </svg>`;
+}
+
+function renderTrackingCard(info) {
+  if (!info || info.tracking_status === 'not_found') {
+    return `<article class="tracking-card tracking-card-empty">
+      <p class="title-4">Bus not found</p>
+      <p class="body-5">No bus matches “${escapeHtml(info?.query || '')}”. Try one of the demo buses: PROV-101 to PROV-106 (or fleet numbers P101 to P106).</p>
+    </article>`;
+  }
+  const busNumber = info.bus_number || 'Bus number not recorded';
+  const plate = info.plate_number ? ' · Plate ' + escapeHtml(info.plate_number) : '';
+  const fleet = info.fleet_number ? ' · Fleet ' + escapeHtml(info.fleet_number) : '';
+  const statusMap = {
+    on_trip: ['On trip · live', 'live'],
+    idle: ['Idle · live signal', 'idle'],
+    stale: ['Last known · stale', 'stale'],
+    no_live_data: ['No live signal recorded', 'none'],
+  };
+  const [statusLabel, statusClass] = statusMap[info.tracking_status] || [String(info.tracking_status || 'Status not recorded'), 'none'];
+  const loc = info.location || {};
+  const hasLocation = loc.latitude != null && loc.longitude != null;
+  const route = routeForName(info.route);
+  const speed = info.speed_meters_per_second != null ? Math.round(info.speed_meters_per_second * 3.6) + ' km/h' : 'Not recorded';
+  const heading = info.heading_degrees != null ? Math.round(info.heading_degrees) + '°' : 'Not recorded';
+  const accuracy = info.accuracy_meters != null ? Math.round(info.accuracy_meters) + ' m' : 'Not recorded';
+  const source = info.source === 'demo_simulator' ? 'Synthetic demo GPS (sandbox)' : (info.source || 'Not recorded');
+  const coordinates = hasLocation ? loc.latitude.toFixed(5) + ', ' + loc.longitude.toFixed(5) : 'Not recorded';
+  const updated = info.last_updated ? relativeAge(info.last_update_age_seconds) + ' (' + formatTime(info.last_updated) + ')' : 'Not recorded';
+  const routeTitle = info.route || 'No active trip recorded';
+  return `<article class="tracking-card">
+    <div class="tracking-card-head">
+      <div>
+        <p class="title-3">${escapeHtml(busNumber)}${plate}${fleet}</p>
+        <p class="body-5">${escapeHtml(routeTitle)}</p>
+      </div>
+      <span class="tracking-pill tracking-pill-${statusClass}">${escapeHtml(statusLabel)}</span>
+    </div>
+    ${route ? renderRouteMap(route, loc.latitude, loc.longitude) : ''}
+    <div class="tracking-stats">
+      <div><p class="caption-2">Speed</p><p class="body-5">${escapeHtml(speed)}</p></div>
+      <div><p class="caption-2">Heading</p><p class="body-5">${escapeHtml(heading)}</p></div>
+      <div><p class="caption-2">GPS accuracy</p><p class="body-5">${escapeHtml(accuracy)}</p></div>
+      <div><p class="caption-2">Last updated</p><p class="body-5">${escapeHtml(updated)}</p></div>
+      <div><p class="caption-2">Coordinates</p><p class="body-5">${escapeHtml(coordinates)}</p></div>
+      <div><p class="caption-2">Source</p><p class="body-5">${escapeHtml(source)}</p></div>
+    </div>
+    <p class="caption-2 tracking-note">${info.stale ? 'Signal is stale — position is the last recorded fix.' : 'Live position refreshes automatically every 8 seconds on this demo.'} ${route && route.distance_km ? 'Route length about ' + escapeHtml(route.distance_km) + ' km.' : ''}</p>
+  </article>`;
+}
+
+async function trackBus(busNumber, { auto = false } = {}) {
+  const query = String(busNumber || '').trim();
+  if (!query) return;
+  if (trackingTimer) { clearTimeout(trackingTimer); trackingTimer = null; }
+  trackedQuery = query;
+  const status = document.getElementById('tracking-status');
+  const target = document.getElementById('tracking-result');
+  if (!auto) status.textContent = 'Checking live bus position…';
+  try {
+    await ensureRoutes();
+    const result = await api('/v1/buses/' + encodeURIComponent(query) + '/location');
+    if (trackedQuery !== query) return;
+    target.innerHTML = renderTrackingCard(result);
+    if (result.tracking_status === 'not_found') status.textContent = 'No bus found for that number.';
+    else if (result.tracking_status === 'no_live_data') status.textContent = 'Bus found, but no live position has been recorded yet.';
+    else status.textContent = (result.bus_number || query) + ' · ' + (result.route || 'no active trip') + (result.stale ? ' · stale' : ' · live demo tracking');
+    if (result.tracking_status !== 'not_found') {
+      trackingTimer = setTimeout(() => { if (trackedQuery === query) trackBus(query, { auto: true }); }, 8000);
+    }
+  } catch (error) {
+    if (trackedQuery !== query) return;
+    status.textContent = 'Could not check location: ' + error.message;
+    target.innerHTML = '<div class="inline-error">' + escapeHtml(error.message) + '</div>';
+  }
+}
+
+async function loadTrackingSamples() {
+  const target = document.getElementById('tracking-samples');
+  if (!target) return;
+  try {
+    const vehicles = await api('/v1/vehicles');
+    if (!Array.isArray(vehicles) || !vehicles.length) return;
+    target.innerHTML = '<span class="caption-2 chip-label">Demo buses:</span>' + vehicles.slice(0, 8).map(vehicle =>
+      `<button type="button" class="chip" data-bus="${escapeHtml(vehicle.bus_number)}">${escapeHtml(vehicle.bus_number)}</button>`).join('');
+    target.querySelectorAll('[data-bus]').forEach(button => button.addEventListener('click', () => {
+      document.getElementById('bus-number').value = button.dataset.bus;
+      trackBus(button.dataset.bus);
+      document.getElementById('tracking').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
+    if (!trackedQuery) {
+      const first = vehicles[0].bus_number;
+      document.getElementById('bus-number').value = first;
+      trackBus(first, { auto: true });
+    }
+  } catch (error) { /* chips are optional */ }
+}
+
+document.getElementById('tracking-form').addEventListener('submit', event => {
+  event.preventDefault();
+  trackBus(document.getElementById('bus-number').value.trim());
 });
 
 // ---------- booking management ----------
@@ -678,4 +854,6 @@ document.getElementById('retrieve-booking').addEventListener('click', async () =
   renderDateRail(document.getElementById('booking-date').value);
   renderBookingSteps('trip');
   searchTrips();
+  loadRouteCards();
+  loadTrackingSamples();
 })();

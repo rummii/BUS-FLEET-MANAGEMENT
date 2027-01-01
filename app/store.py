@@ -3110,6 +3110,15 @@ class Store:
             "unknowns": [],
         }
 
+    def prune_location_events(self, *, source: str, before: str) -> int:
+        """Delete old synthetic/demo location rows. Audit events stay append-only."""
+        with self._lock, self.connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM location_events WHERE source=? AND timestamp < ?",
+                (source, before),
+            )
+        return int(cursor.rowcount or 0)
+
     def location_history(self, vehicle_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
