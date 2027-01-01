@@ -112,11 +112,20 @@ function renderTripResults() {
   }
   if (!trips.length) {
     target.innerHTML = '<div class="empty-state"><p class="title-4">No trips found</p><p class="body-5">Check origin, destination, date, or hide fully booked filter. No trip or price has been invented.</p><button type="button" class="button-md button-secondary" id="reset-search">Reset search</button></div>';
-    document.getElementById('reset-search').addEventListener('click', () => { document.getElementById('booking-destination').value = ''; document.getElementById('hide-fully-booked').checked = false; searchTrips(); });
+    document.getElementById('reset-search').addEventListener('click', () => { document.getElementById('booking-destination').value = ''; document.getElementById('hide-fully-booked').checked = false; searchTrips({ scroll: true }); });
     return;
   }
 
-  target.innerHTML = trips.map(trip => renderTripCard(trip)).join('');
+  const origin = document.getElementById('booking-origin')?.value.trim();
+  const destination = document.getElementById('booking-destination')?.value.trim();
+  const date = document.getElementById('booking-date')?.value;
+  const routeLabel = origin && destination ? origin + ' → ' + destination : (origin || destination || 'All routes');
+  const dateLabel = date ? formatShortDate(date + 'T12:00:00') : '';
+  const heading = `<div class="results-heading">
+    <p class="title-3">${escapeHtml(routeLabel)}${dateLabel ? ' · ' + escapeHtml(dateLabel) : ''}</p>
+    <p class="caption-2">${trips.length} trip${trips.length === 1 ? '' : 's'} available · choose a trip to see seats</p>
+  </div>`;
+  target.innerHTML = heading + trips.map(trip => renderTripCard(trip)).join('');
   target.querySelectorAll('[data-show-seats]').forEach(button => {
     button.addEventListener('click', () => showSeats(button.dataset.showSeats));
   });
@@ -487,11 +496,27 @@ function bindConfirmationActions() {
   });
 }
 
-async function searchTrips() {
+function markActiveRouteCard() {
+  const origin = (document.getElementById('booking-origin')?.value || '').trim().toLowerCase();
+  const destination = (document.getElementById('booking-destination')?.value || '').trim().toLowerCase();
+  document.querySelectorAll('.route-card').forEach(card => {
+    const match = card.dataset.routeOrigin.trim().toLowerCase() === origin && card.dataset.routeDestination.trim().toLowerCase() === destination;
+    card.classList.toggle('active', match);
+    card.setAttribute('aria-pressed', String(match));
+  });
+}
+
+function scrollToTripResults() {
+  const target = document.getElementById('trip-results');
+  if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function searchTrips({ scroll = false } = {}) {
   const origin = document.getElementById('booking-origin').value.trim();
   const destination = document.getElementById('booking-destination').value.trim();
   const date = document.getElementById('booking-date').value;
   const hideFullyBooked = document.getElementById('hide-fully-booked').checked;
+  markActiveRouteCard();
   const params = new URLSearchParams();
   if (origin) params.set('origin', origin);
   if (destination) params.set('destination', destination);
@@ -509,7 +534,7 @@ async function searchTrips() {
     renderDateRail(date);
   } catch (error) {
     trips = []; bookingError = error.message; setBookingError(error.message); setBookingMessage('Trip search failed. ' + error.message, true);
-  } finally { bookingLoading = false; renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep); }
+  } finally { bookingLoading = false; renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep); markActiveRouteCard(); if (scroll) requestAnimationFrame(scrollToTripResults); }
 }
 
 function renderDateRail(selectedDate) {
@@ -524,7 +549,7 @@ function renderDateRail(selectedDate) {
     days.push(`<button type="button" class="date-chip ${value === base ? 'active' : ''}" data-date="${value}"><span>${formatShortDate(value + 'T12:00:00')}</span><small>${matching ? matching + ' found' : 'No data'}</small></button>`);
   }
   target.innerHTML = days.join('');
-  target.querySelectorAll('[data-date]').forEach(button => button.addEventListener('click', () => { document.getElementById('booking-date').value = button.dataset.date; searchTrips(); }));
+  target.querySelectorAll('[data-date]').forEach(button => button.addEventListener('click', () => { document.getElementById('booking-date').value = button.dataset.date; searchTrips({ scroll: true }); }));
 }
 
 // ---------- routes + live tracking ----------
@@ -568,13 +593,18 @@ async function loadRouteCards() {
       <span class="route-card-cities"><strong>${escapeHtml(route.origin)}</strong><span class="route-card-arrow">→</span><strong>${escapeHtml(route.destination)}</strong></span>
       <span class="route-card-meta">${escapeHtml(formatDuration(route.duration_minutes))} · from ${money(route.fare_minor, route.currency || 'PHP')}</span>
     </button>`).join('');
+  const originList = document.getElementById('origin-options');
+  const destinationList = document.getElementById('destination-options');
+  if (originList) originList.innerHTML = [...new Set(routes.map(route => route.origin))].map(value => `<option value="${escapeHtml(value)}"></option>`).join('');
+  if (destinationList) destinationList.innerHTML = [...new Set(routes.map(route => route.destination))].map(value => `<option value="${escapeHtml(value)}"></option>`).join('');
   target.querySelectorAll('[data-route-origin]').forEach(button => button.addEventListener('click', () => {
     document.getElementById('booking-origin').value = button.dataset.routeOrigin;
     document.getElementById('booking-destination').value = button.dataset.routeDestination;
     document.getElementById('booking-date').value = localDateString();
-    searchTrips();
-    document.getElementById('booking').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    markActiveRouteCard();
+    searchTrips({ scroll: true });
   }));
+  markActiveRouteCard();
 }
 
 function relativeAge(seconds) {
@@ -828,10 +858,15 @@ async function loadBookings() {
   } catch (error) { document.getElementById('bookings').innerHTML = '<div class="inline-error">' + escapeHtml(error.message) + '</div>'; }
 }
 
-document.getElementById('booking-search-form').addEventListener('submit', event => { event.preventDefault(); searchTrips(); });
-document.getElementById('switch-location').addEventListener('click', () => { const origin = document.getElementById('booking-origin'); const destination = document.getElementById('booking-destination'); const value = origin.value; origin.value = destination.value; destination.value = value; });
+document.getElementById('booking-search-form').addEventListener('submit', event => { event.preventDefault(); searchTrips({ scroll: true }); });
+document.getElementById('switch-location').addEventListener('click', () => { const origin = document.getElementById('booking-origin'); const destination = document.getElementById('booking-destination'); const value = origin.value; origin.value = destination.value; destination.value = value; searchTrips({ scroll: true }); });
 document.getElementById('add-filter').addEventListener('click', () => { const filters = document.getElementById('booking-filters'); filters.hidden = !filters.hidden; document.getElementById('add-filter').setAttribute('aria-expanded', String(!filters.hidden)); });
-document.getElementById('hide-fully-booked').addEventListener('change', searchTrips);
+document.getElementById('hide-fully-booked').addEventListener('change', () => searchTrips({ scroll: true }));
+// Selecting a route/date from the search fields immediately shows matching trip cards.
+['booking-origin', 'booking-destination', 'booking-date'].forEach(id => {
+  const field = document.getElementById(id);
+  if (field) field.addEventListener('change', () => searchTrips({ scroll: true }));
+});
 document.getElementById('load-bookings').addEventListener('click', loadBookings);
 document.getElementById('retrieve-booking').addEventListener('click', async () => {
   const query = document.getElementById('retrieve-booking-query').value.trim();

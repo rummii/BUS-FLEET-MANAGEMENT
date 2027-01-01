@@ -229,6 +229,11 @@ ul { padding-left: var(--space-300); }
 .route-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-200); }
 .route-card { display: grid; gap: var(--space-50); text-align: left; padding: var(--space-200); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); color: var(--color-text); font-family: inherit; cursor: pointer; transition: border-color 150ms ease, box-shadow 150ms ease; }
 .route-card:hover, .route-card:focus-visible { border-color: var(--color-primary); box-shadow: 0 4px 14px rgba(23, 92, 211, 0.12); }
+.route-card.active { border-color: var(--color-primary); background: var(--color-primary-soft); box-shadow: 0 0 0 1px var(--color-primary) inset; }
+#trip-results { scroll-margin-top: 24px; }
+.results-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-75) var(--space-200); margin: 0 0 var(--space-100); }
+.results-heading p { margin: 0; }
+.results-heading .caption-2 { color: var(--color-muted); }
 .route-card-cities { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-75); font-size: 15px; }
 .route-card-arrow { color: var(--color-muted); }
 .route-card-meta { color: var(--color-muted); font-size: 13px; }
