@@ -178,6 +178,198 @@ function render(value) {
   return renderObject(value);
 }
 function output(id, value) { document.getElementById(id).innerHTML = render(value); }
+function outputHtml(id, html) { document.getElementById(id).innerHTML = html; }
+
+// ---------- Fleet efficiency report: numbered file tags ----------
+function moneyText(minor, currency) {
+  if (minor == null) return NOT_RECORDED;
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: currency || 'PHP' }).format(Number(minor) / 100);
+  } catch (e) { return (Number(minor) / 100) + ' ' + (currency || ''); }
+}
+
+function friendlyStamp(value) {
+  if (!value) return NOT_RECORDED;
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return String(value);
+  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+function chipRow(list, dedupe) {
+  const source = Array.isArray(list) ? list.filter(v => v != null && v !== '') : (list != null && list !== '' ? [list] : []);
+  if (!source.length) return '<span class="unknown">None recorded</span>';
+  const seen = new Set();
+  const chips = [];
+  for (const item of source) {
+    const text = humaniseText(item);
+    if (dedupe && seen.has(text)) continue;
+    seen.add(text);
+    chips.push('<li>' + escapeHtml(text) + '</li>');
+  }
+  return '<ul class="chip-row">' + chips.join('') + '</ul>';
+}
+
+function fieldsDl(pairs) {
+  return '<dl class="report-grid">' + pairs.map(([label, value]) =>
+    '<div class="report-item status-' + (value == null || value === '' ? 'unknown' : 'ok') + '">' +
+    '<dt>' + escapeHtml(label) + '</dt><dd>' + render(value) + '</dd></div>').join('') + '</dl>';
+}
+
+function fileTag(options) {
+  return '<details class="file-tag' + (options.open ? ' open' : '') + '">' +
+    '<summary>' +
+      '<span class="file-tag-number">' + escapeHtml(options.number) + '</span>' +
+      '<span class="file-tag-title">' + escapeHtml(options.title) + '</span>' +
+      (options.meta ? '<span class="file-tag-meta">' + escapeHtml(options.meta) + '</span>' : '') +
+      (options.pill ? '<span class="file-tag-pill ' + escapeHtml(options.pillClass || '') + '">' + escapeHtml(options.pill) + '</span>' : '') +
+    '</summary>' +
+    '<div class="file-tag-body">' + options.body + '</div>' +
+  '</details>';
+}
+
+function trialBalanceHtml(tb, currency) {
+  if (!tb || typeof tb !== 'object') return '<p class="unknown">' + NOT_RECORDED + '</p>';
+  const accounts = Array.isArray(tb.accounts) ? tb.accounts : [];
+  const rows = accounts.map(a =>
+    '<tr><td>' + escapeHtml(humaniseText(a.account || a.account_name || 'Account')) + '</td>' +
+    '<td>' + escapeHtml(moneyText(a.debit_minor, currency)) + '</td>' +
+    '<td>' + escapeHtml(moneyText(a.credit_minor, currency)) + '</td>' +
+    '<td>' + escapeHtml(moneyText(a.balance_minor, currency)) + '</td></tr>').join('');
+  const balancedPill = '<span class="file-tag-pill ' + (tb.balanced ? 'ok' : 'warn') + '">' +
+    (tb.balanced ? 'Balanced' : 'Not balanced') + '</span>';
+  return '<table class="mini-table"><thead><tr><th>Account</th><th>Debit</th><th>Credit</th><th>Balance</th></tr></thead>' +
+    '<tbody>' + rows + '</tbody></table>' +
+    '<div class="chip-row-line"><span class="chip-row-label">Totals</span> ' +
+    escapeHtml(moneyText(tb.total_debit_minor, currency)) + ' debit · ' +
+    escapeHtml(moneyText(tb.total_credit_minor, currency)) + ' credit · ' +
+    escapeHtml(String(tb.currency || currency || 'currency not recorded')) + ' ' + balancedPill + '</div>';
+}
+
+function renderEfficiencyReport(data, busLabels) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return render(data);
+  const efficiency = data.efficiency || {};
+  const recon = data.reconciliation || {};
+  const trips = Array.isArray(efficiency.trips) ? efficiency.trips : [];
+  const reconTrips = Array.isArray(recon.trip_reconciliation) ? recon.trip_reconciliation : [];
+  const totals = efficiency.totals || {};
+  const currency = (recon.trial_balance && recon.trial_balance.currency) || data.currency || 'PHP';
+  const busFor = id => (busLabels && id && busLabels[id]) || 'Bus ID not recorded';
+
+  let html = '<div class="report">';
+  html += '<p class="report-headline">Fleet efficiency + financial control report</p>';
+  html += '<ul class="chip-row meta">' +
+    '<li>' + escapeHtml(humaniseText(data.report_type || 'Fleet efficiency and financial control')) + '</li>' +
+    '<li>Period · ' + escapeHtml(humaniseText(data.period_days || efficiency.period_days)) + ' days</li>' +
+    '<li>Generated · ' + escapeHtml(friendlyStamp(data.generated_at)) + '</li>' +
+    '<li>Version ' + escapeHtml(humaniseText(data.version)) + '</li>' +
+    '<li>Report ' + escapeHtml(String(data.report_id || 'id not recorded')) + '</li>' +
+  '</ul>';
+
+  // Fleet summary
+  html += '<section class="report-section"><h4>Fleet summary — ' + escapeHtml(String(efficiency.trip_count != null ? efficiency.trip_count : trips.length)) + ' trip' + (Number(efficiency.trip_count) === 1 ? '' : 's') + ' in period</h4>' +
+    fieldsDl([
+      ['Boarding total', totals.boarding_total],
+      ['Alighting total', totals.alighting_total],
+      ['Revenue total', moneyText(totals.revenue_minor, currency)],
+      ['Idle minutes', totals.idle_minutes],
+      ['Stopover count', totals.stopover_count],
+      ['Distance km', totals.distance_km],
+    ]) + '</section>';
+
+  // Trip files (numbered)
+  if (trips.length) {
+    html += '<h4 class="eff-h4">Trip files (' + trips.length + ')</h4>';
+    html += trips.map((t, i) => {
+      const title = t.route || 'Trip ' + (t.trip_id || 'id not recorded');
+      const meta = busFor(t.vehicle_id) + ' · ' + (t.trip_id || 'trip id not recorded');
+      const pillClass = t.conditional === 'Yes' ? 'warn' : 'ok';
+      const pill = 'Revenue ' + moneyText(t.revenue_minor, currency);
+      const body = fieldsDl([
+        ['Bus', busFor(t.vehicle_id)],
+        ['Conductor', humaniseText(t.conductor_id)],
+        ['Boarding', t.boarding_total],
+        ['Alighting', t.alighting_total],
+        ['Occupancy start', t.occupancy_start],
+        ['Occupancy end', t.occupancy_end],
+        ['Capacity', t.capacity],
+        ['Paying / free', (t.paying_count != null ? humaniseText(t.paying_count) : NOT_RECORDED) + ' / ' + (t.free_count != null ? humaniseText(t.free_count) : NOT_RECORDED)],
+        ['Stopovers', t.stopover_count],
+        ['Idle / moving minutes', (t.idle_minutes != null ? humaniseText(t.idle_minutes) : NOT_RECORDED) + ' / ' + (t.moving_minutes != null ? humaniseText(t.moving_minutes) : NOT_RECORDED)],
+        ['GPS points', t.gps_point_count],
+        ['Mismatch flags', Array.isArray(t.mismatch_flags) && t.mismatch_flags.length ? humaniseText(t.mismatch_flags.join(', ')) : null],
+      ]) +
+      '<details class="report-raw"><summary>All fields for this trip (complete record)</summary>' + render(t) + '</details>';
+      return fileTag({ number: 'Trip ' + (i + 1), title, meta, pill, pillClass, body });
+    }).join('');
+  }
+
+  // Reconciliation
+  html += '<section class="report-section"><h4>Reconciliation — trip checks (' + reconTrips.length + ')</h4>';
+  if (reconTrips.length) {
+    html += reconTrips.map((r, i) => {
+      const review = r.human_review_required === true || r.human_review_required === 'Yes';
+      const pill = review ? 'Human review required' : 'No review required';
+      const pillClass = review ? 'warn' : 'ok';
+      const title = busFor(r.vehicle_id) + ' — ' + (r.trip_id || 'trip id not recorded');
+      const rt = r.totals || {};
+      const body = fieldsDl([
+        ['Conductor', humaniseText(r.conductor_id)],
+        ['Capacity', r.capacity],
+        ['Boarding total', rt.boarding_total],
+        ['Alighting total', rt.alighting_total],
+        ['Paying total', rt.paying_total],
+        ['Revenue total', moneyText(rt.revenue_minor_total, currency)],
+        ['Conductor reported', moneyText(r.conductor_reported_revenue_minor, currency)],
+        ['Remitted cash', moneyText(r.remitted_cash_minor, currency)],
+        ['Variance', moneyText(r.revenue_variance_minor, currency)],
+        ['Revenue status', r.revenue_status],
+      ]) +
+      '<p class="chip-row-label">Mismatch flags</p>' + chipRow(r.mismatch_flags, true) +
+      '<p class="chip-row-label">Unknowns</p>' + chipRow(r.unknowns, true) +
+      '<details class="report-raw"><summary>All fields for this trip check (complete record)</summary>' + render(r) + '</details>';
+      return fileTag({ number: 'Check ' + (i + 1), title, pill, pillClass, body });
+    }).join('');
+  } else {
+    html += '<p class="unknown">No trip reconciliation recorded.</p>';
+  }
+  html += '</section>';
+
+  // Trial balance
+  html += '<section class="report-section"><h4>Trial balance</h4>' + trialBalanceHtml(recon.trial_balance, currency) + '</section>';
+
+  // Verified expenses + exceptions
+  html += '<section class="report-section"><h4>Verified expenses + exceptions</h4>' +
+    fieldsDl([
+      ['Verified fuel expense', moneyText(data.verified_fuel_expense_minor, currency)],
+      ['Verified maintenance expense', moneyText(data.verified_maintenance_expense_minor, currency)],
+      ['Verified invoice total', moneyText(data.verified_invoice_total_minor, currency)],
+      ['Trip reconciliation exceptions', recon.trip_reconciliation_exception_count],
+      ['Verified fuel records', recon.verified_fuel_record_count],
+    ]) + '</section>';
+
+  // Flags
+  html += '<section class="report-section"><h4>Unknowns, flags + recommendations</h4>' +
+    '<p class="chip-row-label">Unknowns (deduplicated for display; raw list kept below)</p>' + chipRow(data.unknowns, true) +
+    '<p class="chip-row-label">Mismatch flags</p>' + chipRow(data.mismatch_flags, true) +
+    '<p class="chip-row-label">Contradictions</p>' + chipRow(data.contradictions, true) +
+    '<p class="chip-row-label">Recommendations (conditional — verify before acting)</p>' +
+    (Array.isArray(data.recommendations) && data.recommendations.length
+      ? '<ol class="rec-list">' + data.recommendations.map(r =>
+          '<li>' + escapeHtml(humaniseText(r.action || r.recommendation || JSON.stringify(r))) +
+          ' <span class="report-hint">(conditional: ' + escapeHtml(humaniseText(r.conditional)) + ' · evidence required: ' + escapeHtml(humaniseText(r.evidence_required)) + ')</span></li>'
+        ).join('') + '</ol>'
+      : '<span class="unknown">None recorded</span>') +
+    '</section>';
+
+  // Financial controls + review
+  html += '<section class="report-section"><h4>Financial controls</h4>' + render(data.financial_controls || null) + '</section>';
+  html += '<section class="report-section"><h4>Review</h4>' + render(data.review || null) + '</section>';
+  if (data.maintenance_attention) html += '<section class="report-section"><h4>Maintenance attention</h4>' + render(data.maintenance_attention) + '</section>';
+  if (data.disclaimer) html += '<p class="report-disclaimer">' + escapeHtml(String(data.disclaimer)) + '</p>';
+  html += renderRaw(data, 'Technical details (full raw report)');
+  html += '</div>';
+  return html;
+}
 function showError(id, error) { document.getElementById(id).innerHTML = '<p class="error"><strong>Error:</strong> ' + escapeHtml(error && error.message ? error.message : String(error)) + '</p>'; }
 function num(id) { const el = document.getElementById(id); if (!el) return null; const value = el.value; return value === '' ? null : Number(value); }
 function str(id) { const el = document.getElementById(id); if (!el) return null; const value = el.value.trim(); return value || null; }
@@ -321,7 +513,7 @@ document.getElementById('load-financial').addEventListener('click', async () => 
 
 // ---------- AI ----------
 document.getElementById('ai-maintenance').addEventListener('click', async () => { try { const vehicle = str('ai-vehicle-id'); output('ai-output', await api('/v1/maintenance/ai-report' + (vehicle ? '?vehicle_id=' + encodeURIComponent(vehicle) : ''), { method: 'POST', body: '{}' })); } catch (e) { showError('ai-output', e); } });
-document.getElementById('ai-fleet').addEventListener('click', async () => { try { output('ai-output', await api('/v1/efficiency/reports/draft', { method: 'POST', body: JSON.stringify({ period_days: 30 }) })); } catch (e) { showError('ai-output', e); } });
+document.getElementById('ai-fleet').addEventListener('click', async () => { try { let busLabels = {}; try { const vehicles = await api('/v1/vehicles'); if (Array.isArray(vehicles)) for (const v of vehicles) if (v && v.vehicle_id) busLabels[v.vehicle_id] = v.bus_number || v.fleet_number || v.vehicle_id; } catch (e) { /* labels optional */ } outputHtml('ai-output', renderEfficiencyReport(await api('/v1/efficiency/reports/draft', { method: 'POST', body: JSON.stringify({ period_days: 30 }) }), busLabels)); } catch (e) { showError('ai-output', e); } });
 
 // ---------- Maintenance plan ----------
 document.getElementById('maintenance-plan-form').addEventListener('submit', async e => {
