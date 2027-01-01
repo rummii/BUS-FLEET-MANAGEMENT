@@ -16,6 +16,10 @@ let paymentReference = '';
 let routesCache = null;
 let trackingTimer = null;
 let trackedQuery = '';
+let trackingMap = null;
+let trackingMapKey = '';
+let trackingMapBounds = null;
+let trackingBusMarker = null;
 let passengerName = '';
 let passengerContact = '';
 
@@ -660,34 +664,77 @@ function relativeAge(seconds) {
   return Math.round(s / 3600) + 'h ago';
 }
 
-function renderRouteMap(route, lat, lon) {
+function mapRouteKey(route) {
   const points = route?.points || [];
   if (!points.length) return '';
-  const hasBus = lat != null && lon != null;
-  const lats = points.map(p => p[0]).concat(hasBus ? [lat] : []);
-  const lons = points.map(p => p[1]).concat(hasBus ? [lon] : []);
-  const minLat = Math.min(...lats), maxLat = Math.max(...lats);
-  const minLon = Math.min(...lons), maxLon = Math.max(...lons);
-  const w = 640, h = 300, pad = 34;
-  const scale = Math.min((w - 2 * pad) / Math.max(maxLon - minLon, 1e-6), (h - 2 * pad) / Math.max(maxLat - minLat, 1e-6));
-  const x = value => pad + (value - minLon) * scale;
-  const y = value => h - pad - (value - minLat) * scale;
-  const poly = points.map(([la, lo]) => `${x(lo).toFixed(1)},${y(la).toFixed(1)}`).join(' ');
+  return `${route.origin}|${route.destination}|${points[0].join(',')}|${points[points.length - 1].join(',')}|${points.length}`;
+}
+
+function destroyTrackingMap() {
+  if (trackingMap) { trackingMap.remove(); trackingMap = null; }
+  trackingMapKey = '';
+  trackingMapBounds = null;
+  trackingBusMarker = null;
+}
+
+function refreshTrackingMapView() {
+  if (!trackingMap) return;
+  trackingMap.invalidateSize();
+  if (trackingMapBounds) trackingMap.fitBounds(trackingMapBounds, { padding: [34, 34], maxZoom: 12 });
+}
+
+// Mounts an OpenStreetMap (Leaflet) map inside the tracking card. Reuses the
+// existing map container across the 8-second refresh when the route is unchanged.
+function renderRouteMap(route, lat, lon, existingMap = null) {
+  const points = route?.points || [];
+  const container = document.getElementById('tracking-map');
+  if (!container || !points.length) { destroyTrackingMap(); return; }
+  if (!window.L) {
+    destroyTrackingMap();
+    container.innerHTML = `<p class="route-map-fallback">Map tiles could not load right now. Route: ${escapeHtml(route.origin)} to ${escapeHtml(route.destination)}.</p>`;
+    return;
+  }
+  const hasBus = lat != null && lon != null && Number.isFinite(Number(lat)) && Number.isFinite(Number(lon));
+  const key = mapRouteKey(route);
+  if (existingMap && trackingMap && trackingMapKey === key) {
+    // Re-attach the live map to the refreshed card so tiles do not reload/flicker.
+    container.replaceWith(existingMap);
+    trackingMap.invalidateSize();
+    if (trackingBusMarker) {
+      if (hasBus) trackingBusMarker.setLatLng([lat, lon]).addTo(trackingMap);
+      else trackingMap.removeLayer(trackingBusMarker);
+    }
+    return;
+  }
+  destroyTrackingMap();
+  trackingMap = L.map(container, { scrollWheelZoom: false, zoomControl: true, attributionControl: true });
+  trackingMapKey = key;
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
+  }).addTo(trackingMap);
+  const latLngs = points.map(([la, lo]) => [la, lo]);
+  L.polyline(latLngs, { color: '#ffffff', weight: 9, opacity: 0.85, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(trackingMap);
+  L.polyline(latLngs, { color: '#175cd3', weight: 4, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(trackingMap);
   const start = points[0], end = points[points.length - 1];
-  const busX = hasBus ? x(lon).toFixed(1) : null;
-  const busY = hasBus ? y(lat).toFixed(1) : null;
-  const clampX = value => Math.min(Math.max(value, 78), w - 78);
-  const startLabelX = clampX(x(start[1])).toFixed(1);
-  const endLabelX = clampX(x(end[1])).toFixed(1);
-  return `<svg class="route-map" viewBox="0 0 ${w} ${h}" role="img" aria-label="Route map ${escapeHtml(route.origin)} to ${escapeHtml(route.destination)}">
-    <polyline class="route-line-shadow" points="${poly}" fill="none"/>
-    <polyline class="route-line" points="${poly}" fill="none"/>
-    <circle class="route-point" cx="${x(start[1]).toFixed(1)}" cy="${y(start[0]).toFixed(1)}" r="5"/>
-    <circle class="route-point" cx="${x(end[1]).toFixed(1)}" cy="${y(end[0]).toFixed(1)}" r="5"/>
-    <text class="route-label" x="${startLabelX}" y="${(y(start[0]) + 22).toFixed(1)}" text-anchor="middle">${escapeHtml(route.origin)}</text>
-    <text class="route-label" x="${endLabelX}" y="${(y(end[0]) - 14).toFixed(1)}" text-anchor="middle">${escapeHtml(route.destination)}</text>
-    ${hasBus ? `<circle class="route-bus-halo" cx="${busX}" cy="${busY}" r="18"/><circle class="route-bus-dot" cx="${busX}" cy="${busY}" r="9"/>` : ''}
-  </svg>`;
+  L.circleMarker(start, { radius: 6, color: '#175cd3', weight: 3, fillColor: '#ffffff', fillOpacity: 1 })
+    .addTo(trackingMap)
+    .bindTooltip(route.origin || 'Origin', { permanent: true, direction: 'bottom', className: 'route-map-label', offset: [0, 8] });
+  L.circleMarker(end, { radius: 6, color: '#175cd3', weight: 3, fillColor: '#ffffff', fillOpacity: 1 })
+    .addTo(trackingMap)
+    .bindTooltip(route.destination || 'Destination', { permanent: true, direction: 'top', className: 'route-map-label', offset: [0, -8] });
+  if (hasBus) {
+    trackingBusMarker = L.marker([lat, lon], {
+      icon: L.divIcon({ className: 'route-map-bus-icon', html: '<span class="map-bus-dot"></span>', iconSize: [24, 24], iconAnchor: [12, 12] }),
+      keyboard: false,
+      title: 'Bus position',
+    }).addTo(trackingMap).bindTooltip('Bus', { direction: 'top', offset: [0, -14], className: 'route-map-label' });
+  }
+  const bounds = L.latLngBounds(latLngs);
+  if (hasBus) bounds.extend([lat, lon]);
+  trackingMapBounds = bounds;
+  trackingMap.fitBounds(bounds, { padding: [34, 34], maxZoom: 12 });
+  window.setTimeout(() => { if (trackingMap) trackingMap.invalidateSize(); }, 0);
 }
 
 function renderTrackingCard(info) {
@@ -717,6 +764,7 @@ function renderTrackingCard(info) {
   const coordinates = hasLocation ? loc.latitude.toFixed(5) + ', ' + loc.longitude.toFixed(5) : 'Not recorded';
   const updated = info.last_updated ? relativeAge(info.last_update_age_seconds) + ' (' + formatTime(info.last_updated) + ')' : 'Not recorded';
   const routeTitle = info.route || 'No active trip recorded';
+  const hasRoute = Boolean(route && route.points?.length);
   return `<article class="tracking-card">
     <div class="tracking-card-head">
       <div>
@@ -725,7 +773,7 @@ function renderTrackingCard(info) {
       </div>
       <span class="tracking-pill tracking-pill-${statusClass}">${escapeHtml(statusLabel)}</span>
     </div>
-    ${route ? renderRouteMap(route, loc.latitude, loc.longitude) : ''}
+    ${hasRoute ? `<div id="tracking-map" class="route-map" role="img" aria-label="Map of ${escapeHtml(route.origin)} to ${escapeHtml(route.destination)} with the latest recorded bus position"></div>` : ''}
     <div class="tracking-stats">
       <div><p class="caption-2">Speed</p><p class="body-5">${escapeHtml(speed)}</p></div>
       <div><p class="caption-2">Heading</p><p class="body-5">${escapeHtml(heading)}</p></div>
@@ -750,7 +798,15 @@ async function trackBus(busNumber, { auto = false } = {}) {
     await ensureRoutes();
     const result = await api('/v1/buses/' + encodeURIComponent(query) + '/location');
     if (trackedQuery !== query) return;
+    const previousMap = document.getElementById('tracking-map');
     target.innerHTML = renderTrackingCard(result);
+    const route = routeForName(result.route);
+    if (route && route.points?.length) {
+      const loc = result.location || {};
+      renderRouteMap(route, loc.latitude, loc.longitude, previousMap);
+    } else {
+      destroyTrackingMap();
+    }
     const matchedBus = String(result.bus_number || '').toLowerCase();
     document.querySelectorAll('#tracking-samples [data-bus]').forEach(chip => chip.classList.toggle('active', chip.dataset.bus.toLowerCase() === matchedBus));
     if (result.tracking_status === 'not_found') status.textContent = 'No bus found for that number.';
@@ -944,7 +1000,10 @@ function showView(name) {
   });
   window.scrollTo(0, 0);
   if (valid === 'manage') loadBookings();
-  if (valid === 'track' && !trackedQuery) loadTrackingSamples();
+  if (valid === 'track') {
+    if (!trackedQuery) loadTrackingSamples();
+    requestAnimationFrame(refreshTrackingMapView);
+  }
   return valid;
 }
 
@@ -974,5 +1033,4 @@ window.addEventListener('hashchange', () => {
   showView(initialView);
   searchTrips();
   loadRouteCards();
-  loadTrackingSamples();
 })();

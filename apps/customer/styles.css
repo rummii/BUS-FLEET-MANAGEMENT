@@ -252,13 +252,16 @@ input:not([type]):focus, input[type="text"]:focus, input[type="email"]:focus, in
 .tracking-pill-idle { background: var(--color-primary-soft); color: var(--color-primary); border-color: #c7dafa; }
 .tracking-pill-stale { background: #fff3d6; color: #8a5a00; border-color: #f3dfae; }
 .tracking-pill-none { background: #fdecec; color: #9b1c1c; border-color: #f3c9c9; }
-.route-map { width: 100%; max-height: 300px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); }
-.route-line-shadow { stroke: #e4e9f2; stroke-width: 10; stroke-linecap: round; stroke-linejoin: round; }
-.route-line { stroke: var(--color-primary); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
-.route-point { fill: var(--color-primary); }
-.route-bus-dot { fill: #f79009; stroke: #fff; stroke-width: 3; }
-.route-bus-halo { fill: rgba(247, 144, 9, 0.22); }
-.route-label { font-family: var(--font-sans); font-size: 13px; font-weight: 600; fill: var(--color-muted); }
+.route-map { position: relative; z-index: 0; isolation: isolate; width: 100%; height: 320px; background: #e8edf4; border: 1px solid var(--color-border); border-radius: var(--radius-lg); overflow: hidden; }
+.route-map.leaflet-container { font-family: var(--font-sans); background: #e8edf4; }
+.route-map .leaflet-control-attribution { font-size: 10px; background: rgba(255, 255, 255, 0.86); }
+.route-map .leaflet-control-attribution a { color: var(--color-muted); }
+.route-map .leaflet-bar a { color: var(--color-text); }
+.route-map .leaflet-tooltip.route-map-label { padding: 3px 9px; border: 1px solid var(--color-border); border-radius: 999px; background: var(--color-surface); color: var(--color-text); font-family: var(--font-sans); font-size: 12px; font-weight: 700; box-shadow: var(--shadow-sm); }
+.route-map .leaflet-tooltip.route-map-label::before { display: none; }
+.route-map-bus-icon { background: transparent; border: none; }
+.map-bus-dot { display: block; width: 18px; height: 18px; margin: 3px; border-radius: 999px; background: #f79009; border: 3px solid #fff; box-shadow: 0 0 0 7px rgba(247, 144, 9, 0.25), 0 2px 6px rgba(16, 24, 40, 0.25); }
+.route-map-fallback { display: grid; place-items: center; height: 100%; margin: 0; padding: 18px; color: var(--color-muted); font-size: 13px; text-align: center; }
 .tracking-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .tracking-stats > div { padding: 10px 12px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 10px; min-width: 0; }
 .tracking-stats p { margin: 0; }
@@ -361,6 +364,7 @@ input:not([type]):focus, input[type="text"]:focus, input[type="email"]:focus, in
   .booking-stage { padding: 18px; margin-top: 16px; }
   .summary-grid { grid-template-columns: 1fr; }
   .static-actions .button-md, .stage-actions .button-md { flex: 1 1 auto; }
+  .route-map { height: 260px; }
   .panel { margin-top: 20px; padding: 20px; }
   .panel .heading-4 { font-size: 24px; line-height: 32px; }
   .tracking-form, .retrieve-booking { grid-template-columns: 1fr; }
