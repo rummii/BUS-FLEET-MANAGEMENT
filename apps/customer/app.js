@@ -393,7 +393,8 @@ function renderConfirmation() {
       ${tripSummary()}
       <div class="qr-ticket">
         <p class="title-4">QR ticket</p>
-        <p class="body-5">Server verified sandbox payment + issued QR ticket. Copy QR credential for conductor verification. No production payment.</p>
+        <p class="body-5">Server verified sandbox payment + issued QR ticket. Show this QR to the conductor, or copy the credential below. No production payment.</p>
+        ${ticket.credential ? `<img class="qr-ticket-image" id="qr-image" src="/v1/scheduled/bookings/${encodeURIComponent(reservationId)}/qr.svg?v=${encodeURIComponent((ticket.credential || '').slice(-10))}" alt="QR code for ticket ${escapeHtml(ticket.ticket_id || '')}" width="240" height="240">` : ''}
         <code id="qr-output">${escapeHtml(ticket.credential || 'No ticket issued; check payment + reconciliation.')}</code>
         <p class="caption-2">Ticket · ${escapeHtml(ticket.ticket_id || 'Unknown')}</p>
         <p class="caption-2">Reservation · ${escapeHtml(reservationId)}</p>

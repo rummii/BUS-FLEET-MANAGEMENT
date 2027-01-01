@@ -1980,6 +1980,28 @@ def scheduled_booking(reservation_id: str) -> dict[str, Any]:
     return store.reservation_with_ticket(reservation_id)
 
 
+@app.get("/v1/scheduled/bookings/{reservation_id}/qr.svg")
+def scheduled_booking_qr(reservation_id: str) -> Response:
+    """Render the ticket credential as a QR code (SVG) for the customer's confirmation screen."""
+    import io
+
+    import segno
+
+    booking = store.reservation_with_ticket(reservation_id)
+    ticket = booking.get("ticket") or {}
+    credential = ticket.get("credential")
+    if not credential:
+        raise HTTPException(status_code=404, detail="No ticket issued for this reservation")
+    qr = segno.make(credential, error="m")
+    buffer = io.BytesIO()
+    qr.save(buffer, kind="svg", scale=6, border=2, dark="#101828", light="#ffffff", xmldecl=False)
+    return Response(
+        content=buffer.getvalue(),
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.post("/v1/scheduled/bookings/{reservation_id}/cancel")
 def scheduled_cancel(reservation_id: str, payload: CancelReservationIn, request: Request) -> dict[str, Any]:
     user = require_role(request, {"customer", "counter_agent", "conductor", "operator", "admin", "finance"})
