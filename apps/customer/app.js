@@ -691,7 +691,7 @@ function renderRouteMap(route, lat, lon, existingMap = null) {
   if (!container || !points.length) { destroyTrackingMap(); return; }
   if (!window.L) {
     destroyTrackingMap();
-    container.innerHTML = `<p class="route-map-fallback">Map tiles could not load right now. Route: ${escapeHtml(route.origin)} to ${escapeHtml(route.destination)}.</p>`;
+    container.innerHTML = `<p class="route-map-fallback">Map could not load right now. Route: ${escapeHtml(route.origin)} to ${escapeHtml(route.destination)}.</p>`;
     return;
   }
   const hasBus = lat != null && lon != null && Number.isFinite(Number(lat)) && Number.isFinite(Number(lon));
@@ -709,10 +709,20 @@ function renderRouteMap(route, lat, lon, existingMap = null) {
   destroyTrackingMap();
   trackingMap = L.map(container, { scrollWheelZoom: false, zoomControl: true, attributionControl: true });
   trackingMapKey = key;
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  // Esri World Street Map tiles: free, no key, and no per-IP blocking policy
+  // (OpenStreetMap's own tile servers can return 403 under their usage policy).
+  const tiles = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
     maxZoom: 19,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
+    attribution: 'Tiles &copy; <a href="https://www.esri.com/" target="_blank" rel="noopener">Esri</a> · map data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
   }).addTo(trackingMap);
+  tiles.on('tileerror', () => {
+    if (!document.querySelector('.route-map-tile-error')) {
+      const note = document.createElement('p');
+      note.className = 'route-map-tile-error';
+      note.textContent = 'Map tiles could not load right now.';
+      container.appendChild(note);
+    }
+  });
   const latLngs = points.map(([la, lo]) => [la, lo]);
   L.polyline(latLngs, { color: '#ffffff', weight: 9, opacity: 0.85, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(trackingMap);
   L.polyline(latLngs, { color: '#175cd3', weight: 4, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(trackingMap);
