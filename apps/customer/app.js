@@ -393,9 +393,8 @@ function renderConfirmation() {
       ${tripSummary()}
       <div class="qr-ticket">
         <p class="title-4">QR ticket</p>
-        <p class="body-5">Server verified sandbox payment + issued QR ticket. Show this QR to the conductor, or copy the credential below. No production payment.</p>
-        ${ticket.credential ? `<img class="qr-ticket-image" id="qr-image" src="/v1/scheduled/bookings/${encodeURIComponent(reservationId)}/qr.svg?v=${encodeURIComponent((ticket.credential || '').slice(-10))}" alt="QR code for ticket ${escapeHtml(ticket.ticket_id || '')}" width="240" height="240">` : ''}
-        <code id="qr-output">${escapeHtml(ticket.credential || 'No ticket issued; check payment + reconciliation.')}</code>
+        <p class="body-5">Server verified sandbox payment + issued QR ticket. Show this QR to the conductor. No production payment.</p>
+        ${ticket.credential ? `<img class="qr-ticket-image" id="qr-image" src="/v1/scheduled/bookings/${encodeURIComponent(reservationId)}/qr.svg?v=${encodeURIComponent((ticket.credential || '').slice(-10))}" alt="QR code for ticket ${escapeHtml(ticket.ticket_id || '')}" width="240" height="240">` : '<p class="unknown">No ticket issued; check payment + reconciliation.</p>'}
         <p class="caption-2">Ticket · ${escapeHtml(ticket.ticket_id || 'Unknown')}</p>
         <p class="caption-2">Reservation · ${escapeHtml(reservationId)}</p>
       </div>
@@ -503,7 +502,7 @@ async function loadBookings() {
     const bookings = await api('/v1/scheduled/bookings');
     document.getElementById('bookings').innerHTML = renderBookings(bookings);
     document.querySelectorAll('[data-cancel]').forEach(button => button.addEventListener('click', async () => { await api('/v1/scheduled/bookings/' + encodeURIComponent(button.dataset.cancel) + '/cancel', { method: 'POST', body: JSON.stringify({ reason: document.getElementById('cancel-reason').value, refund: true }) }).catch(error => { status.textContent = error.message; }); loadBookings(); }));
-    document.querySelectorAll('[data-reissue]').forEach(button => button.addEventListener('click', async () => { try { const reissued = await api('/v1/scheduled/bookings/' + encodeURIComponent(button.dataset.reissue) + '/reissue', { method: 'POST', body: '{}' }); document.getElementById('bookings').insertAdjacentHTML('beforeend', '<p class="caption-2">Reissued QR credential · <code>' + escapeHtml(reissued.ticket?.credential || 'Unknown') + '</code></p>'); } catch (error) { status.textContent = error.message; } }));
+    document.querySelectorAll('[data-reissue]').forEach(button => button.addEventListener('click', async () => { try { await api('/v1/scheduled/bookings/' + encodeURIComponent(button.dataset.reissue) + '/reissue', { method: 'POST', body: '{}' }); status.textContent = 'QR reissued — the old QR code no longer works.'; loadBookings(); } catch (error) { status.textContent = error.message; } }));
   } catch (error) { document.getElementById('bookings').innerHTML = '<div class="inline-error">' + escapeHtml(error.message) + '</div>'; }
 }
 
