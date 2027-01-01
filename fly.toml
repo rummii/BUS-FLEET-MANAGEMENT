@@ -1,0 +1,42 @@
+# fly.toml — Fly.io deployment config
+app = "bus-fleet-prototype-sandbox"
+primary_region = "sin"   # Singapore — good for Philippines provincial bus demo
+# Alternative regions: lax (Los Angeles), sea (Seattle), iad (Virginia), fra (Frankfurt), syd (Sydney)
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8000"
+
+[deploy]
+  healthcheck = "/v1/vehicles"
+  healthcheck_timeout = 60
+
+[[services]]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [[services.http_checks]]
+    path = "/v1/vehicles"
+    grace_period = "15s"
+    interval = "15s"
+    restart_limit = 0
+
+  [[services.ports]]
+    port = 443
+    handlers = ["http"]
+    force_https = true
+
+  [[services.tcp_checks]]
+    port = 8000
+    interval = "15s"
+    timeout = "5s"
+
+[[mounts]]
+  source = "bus_fleet_data"
+  destination = "/data"
