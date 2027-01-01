@@ -16,6 +16,8 @@ let paymentReference = '';
 let routesCache = null;
 let trackingTimer = null;
 let trackedQuery = '';
+let passengerName = '';
+let passengerContact = '';
 
 async function api(path, options = {}) {
   const response = await fetch(API + path, { ...options, headers: { ...HEADERS, ...(options.headers || {}) } });
@@ -107,12 +109,12 @@ function renderTripResults() {
   }
   if (bookingError) {
     target.innerHTML = '<div class="inline-error" role="alert"><p class="title-4">Trip search failed</p><p class="body-5">' + escapeHtml(bookingError) + '</p><button type="button" class="button-md button-secondary" id="retry-search">Try search again</button></div>';
-    document.getElementById('retry-search').addEventListener('click', searchTrips);
+    document.getElementById('retry-search').addEventListener('click', () => searchTrips({ scroll: true }));
     return;
   }
   if (!trips.length) {
-    target.innerHTML = '<div class="empty-state"><p class="title-4">No trips found</p><p class="body-5">Check origin, destination, date, or hide fully booked filter. No trip or price has been invented.</p><button type="button" class="button-md button-secondary" id="reset-search">Reset search</button></div>';
-    document.getElementById('reset-search').addEventListener('click', () => { document.getElementById('booking-destination').value = ''; document.getElementById('hide-fully-booked').checked = false; searchTrips({ scroll: true }); });
+    target.innerHTML = '<div class="empty-state"><p class="title-4">No trips found</p><p class="body-5">Try another route or date. No trip or price has been invented.</p><button type="button" class="button-md button-secondary" id="reset-search">Show all destinations</button></div>';
+    document.getElementById('reset-search').addEventListener('click', () => { document.getElementById('booking-destination').value = ''; searchTrips({ scroll: true }); });
     return;
   }
 
@@ -138,33 +140,41 @@ function renderTripCard(trip) {
   const busType = trip.bus_type || 'Bus type not recorded';
   const seatsLeft = trip.seats_left ?? (Array.isArray(trip.available_seats) ? trip.available_seats.length : 'Unknown');
   const selected = selectedTrip?.trip_id === trip.trip_id;
-  const currency = trip.currency || 'USD';
+  const currency = trip.currency || 'PHP';
+  let durationLabel = 'Arrival time not recorded';
+  if (trip.scheduled_start && trip.scheduled_end) {
+    const minutes = Math.round((new Date(trip.scheduled_end).getTime() - new Date(trip.scheduled_start).getTime()) / 60000);
+    if (Number.isFinite(minutes) && minutes > 0) durationLabel = formatDuration(minutes) + ' trip';
+  }
   return `
     <article class="trip-card ${selected ? 'selected' : ''}">
-      <div class="trip-card-top">
-        <div class="trip-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24"><path d="M5 4h14v12H5zM5 9h14M8 16v3m8-3v3M8 12h.01M16 12h.01" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-        <div class="trip-time">
-          <p class="title-3 trip-departure">${formatTime(trip.scheduled_start)}</p>
-          <p class="caption-2 trip-date">${escapeHtml(formatShortDate(trip.scheduled_start))}</p>
+      <div class="trip-main">
+        <div class="trip-when">
+          <p class="trip-departure">${formatTime(trip.scheduled_start)}</p>
+          <p class="trip-date">${escapeHtml(formatShortDate(trip.scheduled_start))}</p>
         </div>
-        <div class="trip-route">
-          <p class="body-4"><strong>${escapeHtml(origin)}</strong></p>
-          <p class="caption-2 route-arrow">to</p>
-          <p class="body-4"><strong>${escapeHtml(destination)}</strong></p>
+        <div class="trip-journey">
+          <div class="journey-track" aria-hidden="true"><span class="journey-dot"></span><span class="journey-line"></span><span class="journey-dot journey-dot-end"></span></div>
+          <div class="journey-cities">
+            <div><strong>${escapeHtml(origin)}</strong><span class="journey-sub">Departure</span></div>
+            <div><strong>${escapeHtml(destination)}</strong><span class="journey-sub">${escapeHtml(durationLabel)}</span></div>
+          </div>
         </div>
-        <div class="trip-price">
-          <p class="caption-2">Fare per seat</p>
-          <p class="title-3">${money(trip.fare_minor, currency)}</p>
+        <div class="trip-buy">
+          <div class="trip-price">
+            <p class="trip-fare">${money(trip.fare_minor, currency)}</p>
+            <p class="caption-2">Fare per seat</p>
+          </div>
+          <button type="button" class="button-md trip-action" data-show-seats="${escapeHtml(trip.trip_id)}" aria-expanded="${selected}">${selected ? 'Hide seats' : 'Show seats'}</button>
         </div>
       </div>
       <div class="trip-meta">
-        <div><p class="caption-2">Bus type</p><p class="body-5">${escapeHtml(busType)}</p></div>
-        <div><p class="caption-2">Trip code</p><p class="body-5">${escapeHtml(tripCode)}</p></div>
-        <div><p class="caption-2">Operator</p><p class="body-5">${escapeHtml(trip.operator || 'Not recorded')}</p></div>
-        <div><p class="caption-2">Seats left</p><p class="body-5">${escapeHtml(seatsLeft)}</p></div>
+        <span><em>Bus type</em> ${escapeHtml(busType)}</span>
+        <span><em>Operator</em> ${escapeHtml(trip.operator || 'Not recorded')}</span>
+        <span><em>Seats left</em> ${escapeHtml(seatsLeft)}</span>
+        <span><em>Trip code</em> ${escapeHtml(tripCode)}</span>
+        ${trip.amenities?.length ? `<span class="trip-amenities"><em>Amenities</em> ${escapeHtml(trip.amenities.join(' · '))}</span>` : ''}
       </div>
-      ${trip.amenities?.length ? `<p class="caption-2 trip-amenities">Amenities · ${escapeHtml(trip.amenities.join(', '))}</p>` : ''}
-      <button type="button" class="button-md trip-action" data-show-seats="${escapeHtml(trip.trip_id)}">${selected ? 'Hide seats' : 'Show seats'}</button>
       ${selected ? renderSeatSelection(trip) : ''}
     </article>
   `;
@@ -172,41 +182,48 @@ function renderTripCard(trip) {
 
 function renderSeatSelection(trip) {
   const capacity = Number(seatAvailability?.capacity || trip.capacity || 0);
-  const available = new Set(seatAvailability?.available_seats || []);
   const unavailable = new Set(seatAvailability?.unavailable_seats || []);
   const seats = [];
   for (let seat = 1; seat <= capacity; seat += 1) {
     const reserved = unavailable.has(seat);
     const selected = selectedSeat === seat;
     seats.push(`<button type="button" class="seat ${selected ? 'selected' : reserved ? 'reserved' : 'available'}" data-seat="${seat}" ${reserved ? 'disabled' : ''} aria-pressed="${selected}" aria-label="Seat ${seat} ${reserved ? 'reserved' : selected ? 'selected' : 'available'}">${seat}</button>`);
+    if (seat % 4 === 2) seats.push('<span class="seat-aisle" aria-hidden="true"></span>');
   }
 
   const pickupOptions = [trip.origin || 'Origin'].map(value => `<option value="${escapeHtml(value)}" ${pickup === value ? 'selected' : ''}>${escapeHtml(value)}</option>`).join('');
   const dropoffOptions = [trip.destination || 'Destination'].map(value => `<option value="${escapeHtml(value)}" ${dropoff === value ? 'selected' : ''}>${escapeHtml(value)}</option>`).join('');
   const fare = trip.fare_minor || 0;
-  const currency = trip.currency || 'USD';
+  const currency = trip.currency || 'PHP';
   const total = selectedSeat ? fare : 0;
 
   return `
     <section class="seat-panel" aria-labelledby="seat-heading-${escapeHtml(trip.trip_id)}">
-      <h3 id="seat-heading-${escapeHtml(trip.trip_id)}" class="title-3">Select your seat</h3>
-      <div class="seat-map" role="group" aria-label="Seat map">${seats.join('') || '<p class="unknown">Seat layout not recorded</p>'}</div>
-      <ul class="seat-legend" aria-label="Legend">
-        <li><span class="seat available legend-dot"></span> Available</li>
-        <li><span class="seat selected legend-dot"></span> Selected</li>
-        <li><span class="seat reserved legend-dot"></span> Reserved</li>
-      </ul>
-      <p class="caption-2">Bus type · ${escapeHtml(trip.bus_type || 'Not recorded')}</p>
-      ${trip.amenities?.length ? `<p class="caption-2">Amenities · ${escapeHtml(trip.amenities.join(', '))}</p>` : ''}
-      <div class="seat-details">
-        <div><p class="caption-2">Pick up time</p><p class="body-4">${formatTime(trip.scheduled_start)}</p></div>
-        <label class="caption-2" for="pickup-${escapeHtml(trip.trip_id)}">Pick up <select id="pickup-${escapeHtml(trip.trip_id)}" class="pickup-select">${pickupOptions}</select></label>
-        <label class="caption-2" for="dropoff-${escapeHtml(trip.trip_id)}">Drop off <select id="dropoff-${escapeHtml(trip.trip_id)}" class="dropoff-select">${dropoffOptions}</select></label>
-        <div><p class="caption-2">Seat selected</p><p class="body-4" id="seat-selected">${selectedSeat || 'None selected'}</p></div>
-        <div><p class="caption-2">Fare per seat</p><p class="body-4">${money(fare, currency)}</p></div>
-        <div><p class="caption-2">Total fare</p><p class="title-4" id="fare-total">${money(total, currency)}</p></div>
+      <div class="seat-layout">
+        <div class="seat-map-wrap">
+          <div class="seat-cabin-head" aria-hidden="true">Front of bus</div>
+          <div class="seat-map" role="group" aria-label="Seat map">${seats.join('') || '<p class="unknown">Seat layout not recorded</p>'}</div>
+          <ul class="seat-legend" aria-label="Legend">
+            <li><span class="seat available legend-dot"></span> Available</li>
+            <li><span class="seat selected legend-dot"></span> Selected</li>
+            <li><span class="seat reserved legend-dot"></span> Reserved</li>
+          </ul>
+        </div>
+        <div class="seat-side">
+          <h3 id="seat-heading-${escapeHtml(trip.trip_id)}" class="title-1">Select your seat</h3>
+          <p class="caption-2 seat-bus">Bus type · ${escapeHtml(trip.bus_type || 'Not recorded')}</p>
+          ${trip.amenities?.length ? `<p class="caption-2 seat-bus">Amenities · ${escapeHtml(trip.amenities.join(' · '))}</p>` : ''}
+          <div class="seat-details">
+            <div class="seat-detail"><span class="caption-2">Pick up time</span><p class="body-4">${formatTime(trip.scheduled_start)}</p></div>
+            <label class="seat-detail" for="pickup-${escapeHtml(trip.trip_id)}"><span class="caption-2">Pick up</span><select id="pickup-${escapeHtml(trip.trip_id)}" class="pickup-select">${pickupOptions}</select></label>
+            <label class="seat-detail" for="dropoff-${escapeHtml(trip.trip_id)}"><span class="caption-2">Drop off</span><select id="dropoff-${escapeHtml(trip.trip_id)}" class="dropoff-select">${dropoffOptions}</select></label>
+            <div class="seat-detail"><span class="caption-2">Seat selected</span><p class="body-4" id="seat-selected">${selectedSeat || 'None selected'}</p></div>
+            <div class="seat-detail"><span class="caption-2">Fare per seat</span><p class="body-4">${money(fare, currency)}</p></div>
+            <div class="seat-detail seat-detail-total"><span class="caption-2">Total fare</span><p class="title-3" id="fare-total">${money(total, currency)}</p></div>
+          </div>
+          <button type="button" class="button-md" id="proceed-to-passenger" ${selectedSeat ? '' : 'disabled'}>Proceed</button>
+        </div>
       </div>
-      <button type="button" class="button-md" id="proceed-to-passenger" ${selectedSeat ? '' : 'disabled'}>Proceed</button>
     </section>
   `;
 }
@@ -222,6 +239,8 @@ async function showSeats(tripId) {
   }
   selectedTrip = trips.find(trip => trip.trip_id === tripId) || null;
   selectedSeat = null;
+  passengerName = '';
+  passengerContact = '';
   bookingStep = 'trip';
   bookingError = '';
   if (!selectedTrip) return;
@@ -254,11 +273,18 @@ function bindSeatControls(trip) {
   if (pickupSelect) pickupSelect.addEventListener('change', event => { pickup = event.target.value; });
   if (dropoffSelect) dropoffSelect.addEventListener('change', event => { dropoff = event.target.value; });
   const proceed = document.getElementById('proceed-to-passenger');
-  if (proceed) proceed.addEventListener('click', () => { bookingStep = 'passenger'; renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep); });
+  if (proceed) proceed.addEventListener('click', () => { bookingStep = 'passenger'; renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep); requestAnimationFrame(scrollToBookingFlow); });
+}
+
+function scrollToBookingFlow() {
+  const target = document.getElementById('booking-flow');
+  if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function renderBookingFlow() {
   const target = document.getElementById('booking-flow');
+  const checkout = ['passenger', 'payment', 'confirmed'].includes(bookingStep);
+  document.getElementById('booking-body')?.classList.toggle('checking-out', checkout);
   if (bookingStep === 'passenger') target.innerHTML = renderPassengerStep();
   else if (bookingStep === 'payment') target.innerHTML = renderPaymentStep();
   else if (bookingStep === 'confirmed') target.innerHTML = renderConfirmation();
@@ -273,26 +299,30 @@ function tripSummary() {
   if (!selectedTrip || !selectedSeat) return '<p class="unknown">No trip + seat selected</p>';
   return `
     <div class="booking-summary">
-      <p class="title-4">${escapeHtml(selectedTrip.origin || 'Origin')} to ${escapeHtml(selectedTrip.destination || 'Destination')}</p>
-      <p class="body-5">${escapeHtml(formatShortDate(selectedTrip.scheduled_start))} · ${formatTime(selectedTrip.scheduled_start)}</p>
-      <p class="body-5">Trip code · ${escapeHtml(selectedTrip.trip_code || selectedTrip.trip_id)}</p>
-      <p class="body-5">Seat · ${selectedSeat}</p>
-      <p class="body-5">Pick up · ${escapeHtml(pickup || 'Not recorded')}</p>
-      <p class="body-5">Drop off · ${escapeHtml(dropoff || 'Not recorded')}</p>
-      <p class="title-4">Total fare · ${money(selectedTrip.fare_minor, selectedTrip.currency || 'USD')}</p>
+      <div class="summary-route"><span>${escapeHtml(selectedTrip.origin || 'Origin')}</span><span class="arrow" aria-hidden="true">→</span><span>${escapeHtml(selectedTrip.destination || 'Destination')}</span></div>
+      <div class="summary-grid">
+        <div><span>Date</span><strong>${escapeHtml(formatShortDate(selectedTrip.scheduled_start))}</strong></div>
+        <div><span>Departure</span><strong>${formatTime(selectedTrip.scheduled_start)}</strong></div>
+        <div><span>Seat</span><strong>${selectedSeat}</strong></div>
+        <div><span>Trip code</span><strong>${escapeHtml(selectedTrip.trip_code || selectedTrip.trip_id)}</strong></div>
+        <div><span>Pick up</span><strong>${escapeHtml(pickup || 'Not recorded')}</strong></div>
+        <div><span>Drop off</span><strong>${escapeHtml(dropoff || 'Not recorded')}</strong></div>
+        <div class="summary-total"><span>Total fare</span><strong>${money(selectedTrip.fare_minor, selectedTrip.currency || 'PHP')}</strong></div>
+      </div>
     </div>`;
 }
 
 function renderPassengerStep() {
   return `
     <section class="booking-stage" aria-labelledby="passenger-heading">
+      <p class="eyebrow">Step 2 of 3</p>
       <h3 id="passenger-heading" class="heading-4">Passenger details</h3>
       ${tripSummary()}
       <form id="passenger-form" class="passenger-form" novalidate>
         <label for="passenger-name" class="caption-3">Passenger name</label>
-        <input id="passenger-name" name="customer-name" type="text" required autocomplete="name" placeholder="e.g. Juan Dela Cruz">
+        <input id="passenger-name" name="customer-name" type="text" required autocomplete="name" placeholder="e.g. Juan Dela Cruz" value="${escapeHtml(passengerName)}">
         <label for="passenger-contact" class="caption-3">Contact email (test data only)</label>
-        <input id="passenger-contact" name="customer-contact" type="email" autocomplete="email" placeholder="e.g. juan@example.com">
+        <input id="passenger-contact" name="customer-contact" type="email" autocomplete="email" placeholder="e.g. juan@example.com" value="${escapeHtml(passengerContact)}">
         <p class="form-error" id="passenger-error" role="alert" hidden></p>
         <div class="stage-actions">
           <button type="button" class="button-md button-secondary" id="back-to-trip">Back</button>
@@ -303,7 +333,7 @@ function renderPassengerStep() {
 }
 
 function bindPassengerForm() {
-  document.getElementById('back-to-trip').addEventListener('click', () => { bookingStep = 'trip'; renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep); if (selectedTrip) bindSeatControls(selectedTrip); });
+  document.getElementById('back-to-trip').addEventListener('click', () => { bookingStep = 'trip'; renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep); if (selectedTrip) bindSeatControls(selectedTrip); scrollToTripResults(); });
   document.getElementById('passenger-form').addEventListener('submit', async event => {
     event.preventDefault();
     const nameInput = document.getElementById('passenger-name');
@@ -316,6 +346,8 @@ function bindPassengerForm() {
     errorTarget.hidden = true;
     nameInput.setAttribute('aria-invalid', 'false');
     contactInput.setAttribute('aria-invalid', 'false');
+    passengerName = name;
+    passengerContact = contact;
     const submit = event.currentTarget.querySelector('button[type="submit"]');
     submit.disabled = true;
     try {
@@ -334,6 +366,7 @@ function bindPassengerForm() {
       bookingStep = 'payment';
       paymentReference = 'sandbox-' + crypto.randomUUID();
       renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep);
+      requestAnimationFrame(scrollToBookingFlow);
     } catch (error) {
       errorTarget.textContent = error.message + '. No seat has been reserved; refresh availability or choose another seat.';
       errorTarget.hidden = false;
@@ -343,18 +376,19 @@ function bindPassengerForm() {
 }
 
 function renderPaymentStep() {
-  const currency = reservation?.currency || selectedTrip?.currency || 'USD';
+  const currency = reservation?.currency || selectedTrip?.currency || 'PHP';
   const total = reservation?.price_minor ?? selectedTrip?.fare_minor ?? 0;
   return `
     <section class="booking-stage" aria-labelledby="payment-heading">
+      <p class="eyebrow">Step 3 of 3</p>
       <h3 id="payment-heading" class="heading-4">Payment</h3>
       ${tripSummary()}
       <div class="payment-box">
         <p class="title-4">Sandbox payment</p>
-        <p class="body-5">No card number, CVV, bank, or production payment. Server checks verified payment, amount, currency, state, hold, idempotency, QR ticket, cancellation, refund, reconciliation, and policy.</p>
+        <p class="caption-2">No card number, CVV, bank, or production payment. Server checks verified payment, amount, currency, state, hold, idempotency, QR ticket, cancellation, refund, reconciliation, and policy.</p>
         <label class="caption-3" for="payment-method">Payment method</label>
         <select id="payment-method"><option value="sandbox">Sandbox verified payment</option></select>
-        <p class="body-4">Amount due · ${money(total, currency)}</p>
+        <p class="title-2">Amount due · ${money(total, currency)}</p>
         <p class="caption-2">Reservation · ${escapeHtml(reservation?.reservation_id || 'Unknown')}</p>
         <p class="caption-2">Hold expires · ${escapeHtml(reservation?.hold_expires_at || 'Unknown')}</p>
       </div>
@@ -369,7 +403,7 @@ function renderPaymentStep() {
 }
 
 function bindPaymentForm() {
-  document.getElementById('back-to-passenger').addEventListener('click', () => { bookingStep = 'passenger'; renderBookingFlow(); renderBookingSteps(bookingStep); });
+  document.getElementById('back-to-passenger').addEventListener('click', () => { bookingStep = 'passenger'; renderBookingFlow(); renderBookingSteps(bookingStep); scrollToBookingFlow(); });
   document.getElementById('payment-form').addEventListener('submit', async event => {
     event.preventDefault();
     const errorTarget = document.getElementById('payment-error');
@@ -387,6 +421,7 @@ function bindPaymentForm() {
       });
       bookingStep = 'confirmed';
       renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep);
+      requestAnimationFrame(scrollToBookingFlow);
       loadBookings();
     } catch (error) {
       errorTarget.textContent = error.message + '. No QR ticket has been issued; check hold expiry + seat availability + payment status + reconciliation.';
@@ -401,11 +436,12 @@ function renderConfirmation() {
   const reservationId = confirmation?.reservation_id || reservation?.reservation_id || '';
   return `
     <section class="booking-stage confirmation" aria-labelledby="confirmation-heading">
+      <p class="eyebrow">You're booked</p>
       <h3 id="confirmation-heading" class="heading-4">Booking confirmed</h3>
       ${tripSummary()}
       <div class="qr-ticket">
-        <p class="title-4">QR ticket</p>
-        <p class="body-5">Server verified sandbox payment + issued QR ticket. Show this QR to the conductor. No production payment.</p>
+        <p class="title-2">QR ticket</p>
+        <p class="caption-2">Server verified sandbox payment + issued QR ticket. Show this QR to the conductor. No production payment.</p>
         ${ticket.credential ? `<img class="qr-ticket-image" id="qr-image" src="/v1/scheduled/bookings/${encodeURIComponent(reservationId)}/qr.svg?v=${encodeURIComponent((ticket.credential || '').slice(-10))}" alt="QR code for ticket ${escapeHtml(ticket.ticket_id || '')}" width="240" height="240">` : '<p class="unknown">No ticket issued; check payment + reconciliation.</p>'}
         <p class="caption-2">Ticket · ${escapeHtml(ticket.ticket_id || 'Unknown')}</p>
         <p class="caption-2">Reservation · ${escapeHtml(reservationId)}</p>
@@ -515,7 +551,8 @@ async function searchTrips({ scroll = false } = {}) {
   const origin = document.getElementById('booking-origin').value.trim();
   const destination = document.getElementById('booking-destination').value.trim();
   const date = document.getElementById('booking-date').value;
-  const hideFullyBooked = document.getElementById('hide-fully-booked').checked;
+  const hideFullyBookedField = document.getElementById('hide-fully-booked');
+  const hideFullyBooked = hideFullyBookedField ? hideFullyBookedField.checked : false;
   markActiveRouteCard();
   const params = new URLSearchParams();
   if (origin) params.set('origin', origin);
@@ -523,30 +560,37 @@ async function searchTrips({ scroll = false } = {}) {
   if (date) params.set('date', date);
   params.set('hide_fully_booked', String(hideFullyBooked));
 
-  bookingLoading = true; bookingError = ''; setBookingError(''); setBookingMessage('Checking authoritative schedule + seat availability…');
+  // If the customer is mid-checkout, a new search starts over at trip selection.
+  if (bookingStep !== 'trip') { reservation = null; confirmation = null; }
+  bookingLoading = true; bookingError = ''; setBookingError(''); setBookingMessage('Finding trips…');
   renderTripResults(); renderBookingSteps('trip');
   try {
     const result = await api('/v1/scheduled/search?' + params.toString());
     trips = result.trips || [];
     selectedTrip = null; selectedSeat = null; seatAvailability = null;
+    passengerName = ''; passengerContact = '';
     bookingStep = 'trip';
-    setBookingMessage(result.trip_count ? result.trip_count + ' trip' + (result.trip_count === 1 ? '' : 's') + ' found. Conditional schedule + price + seat checks are server authoritative.' : 'No trips found; no schedule or price has been invented.');
-    renderDateRail(date);
+    setBookingMessage('');
   } catch (error) {
     trips = []; bookingError = error.message; setBookingError(error.message); setBookingMessage('Trip search failed. ' + error.message, true);
-  } finally { bookingLoading = false; renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep); markActiveRouteCard(); if (scroll) requestAnimationFrame(scrollToTripResults); }
+  } finally { bookingLoading = false; renderDateRail(date); renderTripResults(); renderBookingFlow(); renderBookingSteps(bookingStep); markActiveRouteCard(); if (scroll) requestAnimationFrame(scrollToTripResults); }
 }
 
 function renderDateRail(selectedDate) {
   const target = document.getElementById('booking-date-rail');
+  if (!target) return;
   const base = toInputDate(selectedDate) || localDateString();
+  const today = localDateString();
   const days = [];
   for (let offset = 0; offset < 5; offset += 1) {
     const date = new Date(base + 'T12:00:00');
     date.setDate(date.getDate() + offset);
     const value = localDateString(date);
-    const matching = trips.filter(trip => String(trip.scheduled_start || '').slice(0, 10) === value).length;
-    days.push(`<button type="button" class="date-chip ${value === base ? 'active' : ''}" data-date="${value}"><span>${formatShortDate(value + 'T12:00:00')}</span><small>${matching ? matching + ' found' : 'No data'}</small></button>`);
+    const isSelected = value === base;
+    const weekday = value === today ? 'Today' : date.toLocaleDateString(undefined, { weekday: 'short' });
+    const dayLabel = date.toLocaleDateString(undefined, { day: '2-digit', month: 'short' });
+    const count = isSelected && !bookingLoading ? (trips.length ? trips.length + (trips.length === 1 ? ' trip' : ' trips') : 'No trips') : '';
+    days.push(`<button type="button" class="date-chip ${isSelected ? 'active' : ''}" data-date="${value}" aria-pressed="${isSelected}"><span class="date-chip-weekday">${escapeHtml(weekday)}</span><span class="date-chip-day">${escapeHtml(dayLabel)}</span>${count ? `<small>${escapeHtml(count)}</small>` : ''}</button>`);
   }
   target.innerHTML = days.join('');
   target.querySelectorAll('[data-date]').forEach(button => button.addEventListener('click', () => { document.getElementById('booking-date').value = button.dataset.date; searchTrips({ scroll: true }); }));
@@ -632,13 +676,16 @@ function renderRouteMap(route, lat, lon) {
   const start = points[0], end = points[points.length - 1];
   const busX = hasBus ? x(lon).toFixed(1) : null;
   const busY = hasBus ? y(lat).toFixed(1) : null;
+  const clampX = value => Math.min(Math.max(value, 78), w - 78);
+  const startLabelX = clampX(x(start[1])).toFixed(1);
+  const endLabelX = clampX(x(end[1])).toFixed(1);
   return `<svg class="route-map" viewBox="0 0 ${w} ${h}" role="img" aria-label="Route map ${escapeHtml(route.origin)} to ${escapeHtml(route.destination)}">
     <polyline class="route-line-shadow" points="${poly}" fill="none"/>
     <polyline class="route-line" points="${poly}" fill="none"/>
     <circle class="route-point" cx="${x(start[1]).toFixed(1)}" cy="${y(start[0]).toFixed(1)}" r="5"/>
     <circle class="route-point" cx="${x(end[1]).toFixed(1)}" cy="${y(end[0]).toFixed(1)}" r="5"/>
-    <text class="route-label" x="${x(start[1]).toFixed(1)}" y="${(y(start[0]) + 20).toFixed(1)}" text-anchor="middle">${escapeHtml(route.origin)}</text>
-    <text class="route-label" x="${x(end[1]).toFixed(1)}" y="${(y(end[0]) - 12).toFixed(1)}" text-anchor="middle">${escapeHtml(route.destination)}</text>
+    <text class="route-label" x="${startLabelX}" y="${(y(start[0]) + 22).toFixed(1)}" text-anchor="middle">${escapeHtml(route.origin)}</text>
+    <text class="route-label" x="${endLabelX}" y="${(y(end[0]) - 14).toFixed(1)}" text-anchor="middle">${escapeHtml(route.destination)}</text>
     ${hasBus ? `<circle class="route-bus-halo" cx="${busX}" cy="${busY}" r="18"/><circle class="route-bus-dot" cx="${busX}" cy="${busY}" r="9"/>` : ''}
   </svg>`;
 }
@@ -704,6 +751,8 @@ async function trackBus(busNumber, { auto = false } = {}) {
     const result = await api('/v1/buses/' + encodeURIComponent(query) + '/location');
     if (trackedQuery !== query) return;
     target.innerHTML = renderTrackingCard(result);
+    const matchedBus = String(result.bus_number || '').toLowerCase();
+    document.querySelectorAll('#tracking-samples [data-bus]').forEach(chip => chip.classList.toggle('active', chip.dataset.bus.toLowerCase() === matchedBus));
     if (result.tracking_status === 'not_found') status.textContent = 'No bus found for that number.';
     else if (result.tracking_status === 'no_live_data') status.textContent = 'Bus found, but no live position has been recorded yet.';
     else status.textContent = (result.bus_number || query) + ' · ' + (result.route || 'no active trip') + (result.stale ? ' · stale' : ' · live demo tracking');
@@ -727,12 +776,13 @@ async function loadTrackingSamples() {
       `<button type="button" class="chip" data-bus="${escapeHtml(vehicle.bus_number)}">${escapeHtml(vehicle.bus_number)}</button>`).join('');
     target.querySelectorAll('[data-bus]').forEach(button => button.addEventListener('click', () => {
       document.getElementById('bus-number').value = button.dataset.bus;
+      target.querySelectorAll('[data-bus]').forEach(other => other.classList.toggle('active', other === button));
       trackBus(button.dataset.bus);
-      document.getElementById('tracking').scrollIntoView({ behavior: 'smooth', block: 'start' });
     }));
     if (!trackedQuery) {
       const first = vehicles[0].bus_number;
       document.getElementById('bus-number').value = first;
+      target.querySelectorAll('[data-bus]').forEach(chip => chip.classList.toggle('active', chip.dataset.bus === first));
       trackBus(first, { auto: true });
     }
   } catch (error) { /* chips are optional */ }
@@ -860,15 +910,13 @@ async function loadBookings() {
 
 document.getElementById('booking-search-form').addEventListener('submit', event => { event.preventDefault(); searchTrips({ scroll: true }); });
 document.getElementById('switch-location').addEventListener('click', () => { const origin = document.getElementById('booking-origin'); const destination = document.getElementById('booking-destination'); const value = origin.value; origin.value = destination.value; destination.value = value; searchTrips({ scroll: true }); });
-document.getElementById('add-filter').addEventListener('click', () => { const filters = document.getElementById('booking-filters'); filters.hidden = !filters.hidden; document.getElementById('add-filter').setAttribute('aria-expanded', String(!filters.hidden)); });
-document.getElementById('hide-fully-booked').addEventListener('change', () => searchTrips({ scroll: true }));
 // Selecting a route/date from the search fields immediately shows matching trip cards.
 ['booking-origin', 'booking-destination', 'booking-date'].forEach(id => {
   const field = document.getElementById(id);
   if (field) field.addEventListener('change', () => searchTrips({ scroll: true }));
 });
 document.getElementById('load-bookings').addEventListener('click', loadBookings);
-document.getElementById('retrieve-booking').addEventListener('click', async () => {
+async function retrieveBooking() {
   const query = document.getElementById('retrieve-booking-query').value.trim();
   const status = document.getElementById('booking-action-status');
   if (!query) { status.textContent = 'Enter a booking reference, passenger name, or ticket ID.'; return; }
@@ -878,6 +926,39 @@ document.getElementById('retrieve-booking').addEventListener('click', async () =
     status.textContent = results.length ? results.length + ' booking' + (results.length === 1 ? '' : 's') + ' found.' : 'No booking found for "' + query + '".';
     bindBookingActions(status, loadBookings);
   } catch (error) { document.getElementById('bookings').innerHTML = '<div class="inline-error">' + escapeHtml(error.message) + '</div>'; }
+}
+document.getElementById('retrieve-booking').addEventListener('click', retrieveBooking);
+document.getElementById('retrieve-booking-query').addEventListener('keydown', event => {
+  if (event.key === 'Enter') { event.preventDefault(); retrieveBooking(); }
+});
+
+// ---------- view switching (book / track / manage) ----------
+function showView(name) {
+  const views = Array.from(document.querySelectorAll('.view[data-view]'));
+  const valid = views.some(view => view.dataset.view === name) ? name : 'book';
+  views.forEach(view => { view.hidden = view.dataset.view !== valid; });
+  document.querySelectorAll('[data-view-link]').forEach(link => {
+    const active = link.dataset.viewLink === valid;
+    link.classList.toggle('active', active);
+    if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+  });
+  window.scrollTo(0, 0);
+  if (valid === 'manage') loadBookings();
+  if (valid === 'track' && !trackedQuery) loadTrackingSamples();
+  return valid;
+}
+
+document.querySelectorAll('[data-view-link]').forEach(link => link.addEventListener('click', event => {
+  event.preventDefault();
+  const name = showView(link.dataset.viewLink);
+  const hash = name === 'book' ? '' : '#' + name;
+  history.replaceState(null, '', hash || (window.location.pathname + window.location.search));
+}));
+window.addEventListener('hashchange', () => {
+  const hash = (window.location.hash || '').replace('#', '');
+  if (hash === 'track' || hash === 'tracking') showView('track');
+  else if (hash === 'manage' || hash === 'booking-management') showView('manage');
+  else if (hash === 'book' || hash === 'booking') showView('book');
 });
 
 // ---------- query params + initial search ----------
@@ -888,6 +969,9 @@ document.getElementById('retrieve-booking').addEventListener('click', async () =
   document.getElementById('booking-date').value = toInputDate(params.get('date')) || localDateString();
   renderDateRail(document.getElementById('booking-date').value);
   renderBookingSteps('trip');
+  const hash = (window.location.hash || '').replace('#', '');
+  const initialView = hash === 'track' || hash === 'tracking' ? 'track' : (hash === 'manage' || hash === 'booking-management') ? 'manage' : ('book');
+  showView(initialView);
   searchTrips();
   loadRouteCards();
   loadTrackingSamples();
