@@ -1975,6 +1975,12 @@ def scheduled_bookings(trip_id: str | None = None, customer_name: str | None = N
     return store.list_reservations(trip_id=trip_id, customer_name=customer_name)
 
 
+@app.get("/v1/scheduled/bookings/lookup")
+def lookup_scheduled_bookings(q: str = "") -> list[dict[str, Any]]:
+    """Customer-friendly booking lookup: short reference, ticket ID, passenger name, or contact."""
+    return store.find_reservations(q)
+
+
 @app.get("/v1/scheduled/bookings/{reservation_id}")
 def scheduled_booking(reservation_id: str) -> dict[str, Any]:
     return store.reservation_with_ticket(reservation_id)

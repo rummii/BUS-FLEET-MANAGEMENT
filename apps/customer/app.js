@@ -433,7 +433,8 @@ function renderTicketSheet(record, trip) {
         <tr><th>Passengers</th><td>${escapeHtml(record?.passenger_count ?? 1)}</td></tr>
         <tr><th>Total fare</th><td>${money(record?.price_minor, record?.currency || trip?.currency || 'PHP')}</td></tr>
         <tr><th>Payment</th><td>${escapeHtml(payment)}${record?.payment_reference ? ' · ' + escapeHtml(record.payment_reference) : ''}</td></tr>
-        <tr><th>Booking</th><td>${escapeHtml(reservationId)}</td></tr>
+        <tr><th>Booking reference</th><td><strong>${escapeHtml(record?.booking_reference || bookingReference(reservationId))}</strong></td></tr>
+        <tr><th>Booking ID</th><td>${escapeHtml(reservationId)}</td></tr>
         <tr><th>Ticket</th><td>${escapeHtml(ticket.ticket_id || 'Not recorded')}</td></tr>
         <tr><th>Status</th><td>${escapeHtml(bookingStatusLabel(record?.status))}</td></tr>
       </table>
@@ -572,8 +573,14 @@ function bookingRouteTitle(booking, tripMap) {
   return 'Trip details not recorded';
 }
 
+function bookingReference(reservationId) {
+  let body = String(reservationId || '');
+  if (body.startsWith('reservation-')) body = body.slice('reservation-'.length);
+  return body.replace(/-/g, '').slice(0, 8).toUpperCase();
+}
+
 function renderBookings(bookings, tripMap = {}) {
-  if (!bookings.length) return '<div class="empty-state"><p class="title-4">No bookings found</p><p class="body-5">No scheduled booking has been recorded. Conditional reservations remain separate from provincial conductor payment.</p></div>';
+  if (!bookings.length) return '<div class="empty-state"><p class="title-4">No bookings found</p><p class="body-5">No matching booking was found. Check the booking reference, passenger name, or ticket ID, or load all bookings.</p></div>';
   return '<div class="booking-card-list">' + bookings.map(booking => {
     const trip = tripMap[booking.trip_id] || {};
     const when = trip.scheduled_start ? formatShortDate(trip.scheduled_start) + ' · ' + formatTime(trip.scheduled_start) : 'Departure time not recorded';
@@ -581,6 +588,7 @@ function renderBookings(bookings, tripMap = {}) {
     const payment = paymentStatusLabel(booking.payment_status);
     const hasTicket = ['confirmed', 'checked_in'].includes(booking.status);
     const canAct = !['cancelled', 'refunded', 'expired'].includes(booking.status);
+    const reference = booking.booking_reference || bookingReference(booking.reservation_id);
     return `
     <article class="booking-card" data-booking="${escapeHtml(booking.reservation_id)}">
       <div class="booking-card-head">
@@ -591,6 +599,8 @@ function renderBookings(bookings, tripMap = {}) {
         <span class="booking-badge booking-badge-${escapeHtml(booking.status)}">${escapeHtml(status)}</span>
       </div>
       <div class="booking-card-meta">
+        <p class="caption-2">Booking reference · <strong>${escapeHtml(reference)}</strong></p>
+        ${booking.customer_name ? `<p class="caption-2">Passenger · ${escapeHtml(booking.customer_name)}</p>` : ''}
         <p class="caption-2">Pick up · ${escapeHtml(booking.pickup || 'Not recorded')}</p>
         <p class="caption-2">Drop off · ${escapeHtml(booking.dropoff || 'Not recorded')}</p>
         <p class="caption-2">Total · ${money(booking.price_minor, booking.currency || 'PHP')} · ${escapeHtml(payment)}</p>
@@ -647,7 +657,17 @@ document.getElementById('switch-location').addEventListener('click', () => { con
 document.getElementById('add-filter').addEventListener('click', () => { const filters = document.getElementById('booking-filters'); filters.hidden = !filters.hidden; document.getElementById('add-filter').setAttribute('aria-expanded', String(!filters.hidden)); });
 document.getElementById('hide-fully-booked').addEventListener('change', searchTrips);
 document.getElementById('load-bookings').addEventListener('click', loadBookings);
-document.getElementById('retrieve-booking').addEventListener('click', async () => { const id = document.getElementById('retrieve-reservation-id').value.trim(); if (!id) return; try { const [result, tripMap] = await Promise.all([api('/v1/scheduled/bookings/' + encodeURIComponent(id)), loadTripLookup()]); document.getElementById('bookings').innerHTML = renderBookings([result], tripMap); bindBookingActions(document.getElementById('booking-action-status'), loadBookings); } catch (error) { document.getElementById('bookings').innerHTML = '<div class="inline-error">' + escapeHtml(error.message) + '</div>'; } });
+document.getElementById('retrieve-booking').addEventListener('click', async () => {
+  const query = document.getElementById('retrieve-booking-query').value.trim();
+  const status = document.getElementById('booking-action-status');
+  if (!query) { status.textContent = 'Enter a booking reference, passenger name, or ticket ID.'; return; }
+  try {
+    const [results, tripMap] = await Promise.all([api('/v1/scheduled/bookings/lookup?q=' + encodeURIComponent(query)), loadTripLookup()]);
+    document.getElementById('bookings').innerHTML = renderBookings(results, tripMap);
+    status.textContent = results.length ? results.length + ' booking' + (results.length === 1 ? '' : 's') + ' found.' : 'No booking found for "' + query + '".';
+    bindBookingActions(status, loadBookings);
+  } catch (error) { document.getElementById('bookings').innerHTML = '<div class="inline-error">' + escapeHtml(error.message) + '</div>'; }
+});
 
 // ---------- query params + initial search ----------
 (function initCustomerBooking() {

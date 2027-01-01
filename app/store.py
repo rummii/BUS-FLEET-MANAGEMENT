@@ -1008,6 +1008,14 @@ SEED_ACCOUNTS = [
 ]
 
 ACTIVE_RESERVATION_STATES = ("held", "confirmed", "checked_in")
+
+
+def booking_reference(reservation_id: str) -> str:
+    """Short, human-friendly reference derived from a reservation ID (e.g. 08FD223C)."""
+    body = str(reservation_id or "")
+    if body.startswith("reservation-"):
+        body = body[len("reservation-"):]
+    return body.replace("-", "")[:8].upper()
 SENSITIVE_ROLES = {"mechanic", "fleet_manager", "finance", "auditor", "admin"}
 FINANCE_ROLES = {"finance", "auditor", "admin"}
 MAINTENANCE_ROLES = {"mechanic", "fleet_manager", "finance", "auditor", "admin"}
@@ -6489,7 +6497,43 @@ class Store:
             row = conn.execute("SELECT * FROM reservations WHERE reservation_id=?", (reservation_id,)).fetchone()
         if not row:
             raise KeyError("reservation not found")
-        return dict(row)
+        result = dict(row)
+        result["booking_reference"] = booking_reference(result["reservation_id"])
+        return result
+
+    def find_reservations(self, query: str) -> list[dict[str, Any]]:
+        """Find bookings by short reference, reservation ID, ticket ID, passenger name, or contact."""
+        self._expire_holds()
+        q = (query or "").strip().lower()
+        if not q:
+            return []
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM reservations ORDER BY created_at DESC").fetchall()
+            tickets = {row["reservation_id"]: row for row in conn.execute("SELECT * FROM tickets").fetchall()}
+        matches: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            item["booking_reference"] = booking_reference(item["reservation_id"])
+            ticket = tickets.get(item["reservation_id"])
+            ticket_id = (ticket["ticket_id"] if ticket else "").lower()
+            reference = item["booking_reference"].lower()
+            reservation = item["reservation_id"].lower()
+            name = (item.get("customer_name") or "").lower()
+            contact = (item.get("customer_contact") or "").lower()
+            if (
+                q == reference
+                or q == reservation
+                or (ticket_id and q == ticket_id)
+                or (len(q) >= 2 and q in name)
+                or (contact and q == contact)
+                or (len(q) >= 6 and (
+                    reservation.startswith(q)
+                    or reference.startswith(q)
+                    or (ticket_id and ticket_id.startswith(q))
+                ))
+            ):
+                matches.append(item)
+        return matches
 
     def list_reservations(self, *, trip_id: str | None = None, customer_name: str | None = None) -> list[dict[str, Any]]:
         self._expire_holds()
@@ -6504,7 +6548,12 @@ class Store:
         query += " ORDER BY created_at DESC"
         with self.connect() as conn:
             rows = conn.execute(query, params).fetchall()
-        return [dict(row) for row in rows]
+        results = []
+        for row in rows:
+            item = dict(row)
+            item["booking_reference"] = booking_reference(item["reservation_id"])
+            results.append(item)
+        return results
 
     def pay_reservation(self, reservation_id: str, *, payment_reference: str, idempotency_key: str | None = None, amount_minor: int | None = None, currency: str | None = None) -> dict[str, Any]:
         """Sandbox payment verification adapter; no real provider or card data."""
