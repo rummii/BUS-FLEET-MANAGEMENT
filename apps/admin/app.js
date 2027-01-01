@@ -256,20 +256,27 @@ function upsertConductorMarkers(entries) {
 
 function upsertMarker(v) {
   if (!map) return;
-  const loc = v.location || {};
-  if (loc.latitude == null || loc.longitude == null) {
+  // REST responses nest coordinates under location.location; WebSocket updates
+  // set them flat on v.location. Accept both shapes.
+  const pos = (v.location && (v.location.location || v.location)) || {};
+  if (pos.latitude == null || pos.longitude == null) {
     if (vehicleMarkers[v.vehicle_id]) {
       map.removeLayer(vehicleMarkers[v.vehicle_id]);
       delete vehicleMarkers[v.vehicle_id];
     }
     return;
   }
-  const latlng = [loc.latitude, loc.longitude];
+  const latlng = [pos.latitude, pos.longitude];
   if (vehicleMarkers[v.vehicle_id]) {
     vehicleMarkers[v.vehicle_id].setLatLng(latlng).setPopupContent(popupHtml(v));
   } else {
     vehicleMarkers[v.vehicle_id] = L.marker(latlng).addTo(map).bindPopup(popupHtml(v));
   }
+}
+
+function vehicleHasGps(v) {
+  const pos = (v.location && (v.location.location || v.location)) || {};
+  return pos.latitude != null && pos.longitude != null;
 }
 
 async function loadVehicleLocations() {
@@ -304,9 +311,9 @@ async function loadVehicleLocations() {
 
     output('map-status', {
       vehicles: vehicles.length,
-      with_gps: vehicles.filter(v => v.location && v.location.latitude != null).length,
-      without_gps: vehicles.filter(v => !v.location || v.location.latitude == null).length,
-      note: 'Vehicles appear on the map only after the fixed device sends GPS telemetry.'
+      on_the_map: vehicles.filter(vehicleHasGps).length,
+      without_gps: vehicles.filter(v => !vehicleHasGps(v)).length,
+      note: 'Buses appear on the map once their onboard computer has sent GPS telemetry. Click a bus marker for live details.'
     });
   } catch (err) {
     console.error('loadVehicleLocations failed:', err);
