@@ -211,6 +211,16 @@ ul { padding-left: var(--space-300); }
 .booking-table th { background: var(--color-surface-soft); }
 .row-actions { display: flex; flex-wrap: wrap; gap: var(--space-75); }
 .row-actions button { border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-primary); padding: var(--space-75); }
+.booking-card-list { display: grid; gap: var(--space-200); }
+.booking-card { display: grid; gap: var(--space-100); padding: var(--space-300); border-radius: var(--radius-lg); background: var(--color-surface); border: 1px solid var(--color-border); }
+.booking-card p { margin: 0; }
+.booking-card-head { display: flex; justify-content: space-between; align-items: start; gap: var(--space-200); }
+.booking-card-meta { display: flex; flex-wrap: wrap; gap: var(--space-50) var(--space-300); }
+.booking-badge { padding: var(--space-50) var(--space-150); border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--color-surface-soft); color: var(--color-muted); white-space: nowrap; }
+.booking-badge-confirmed, .booking-badge-checked_in, .booking-badge-completed { background: #e7f6ec; color: #0f6b3a; }
+.booking-badge-held { background: #fff3d6; color: #8a5a00; }
+.booking-badge-cancelled, .booking-badge-refunded, .booking-badge-expired { background: #fdecec; color: #9b1c1c; }
+.booking-card-qr { margin-top: var(--space-100); }
 
 .site-footer { max-width: 1200px; margin: var(--space-800) auto var(--space-300); padding: var(--space-300); border-top: 1px solid var(--color-border); }
 .site-footer p { margin: var(--space-100) 0; }

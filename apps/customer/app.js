@@ -480,29 +480,108 @@ document.getElementById('tracking-form').addEventListener('submit', async event 
 });
 
 // ---------- booking management ----------
-function renderBookings(bookings) {
+function bookingStatusLabel(status) {
+  return ({
+    held: 'Awaiting payment',
+    confirmed: 'Confirmed',
+    checked_in: 'Checked in',
+    completed: 'Completed',
+    cancelled: 'Cancelled',
+    refunded: 'Refunded',
+    expired: 'Expired',
+    no_show: 'Missed',
+  })[status] || (status ? String(status).replace(/[_-]+/g, ' ') : 'Status not recorded');
+}
+
+function paymentStatusLabel(status) {
+  return ({ paid: 'Paid', unpaid: 'Not paid yet', refunded: 'Refunded', pending: 'Payment pending', failed: 'Payment failed' })[status] || (status ? String(status).replace(/[_-]+/g, ' ') : 'Not recorded');
+}
+
+async function loadTripLookup() {
+  try {
+    const list = await api('/v1/scheduled/trips');
+    const map = {};
+    if (Array.isArray(list)) for (const trip of list) map[trip.trip_id] = trip;
+    return map;
+  } catch (error) { return {}; }
+}
+
+function bookingRouteTitle(booking, tripMap) {
+  const trip = tripMap[booking.trip_id] || {};
+  const from = trip.origin || booking.pickup || '';
+  const to = trip.destination || booking.dropoff || '';
+  if (from && to) return from + ' → ' + to;
+  if (trip.route_name) return trip.route_name;
+  return 'Trip details not recorded';
+}
+
+function renderBookings(bookings, tripMap = {}) {
   if (!bookings.length) return '<div class="empty-state"><p class="title-4">No bookings found</p><p class="body-5">No scheduled booking has been recorded. Conditional reservations remain separate from provincial conductor payment.</p></div>';
-  return '<div class="booking-table-wrap"><table class="booking-table"><thead><tr><th>Reservation</th><th>Trip</th><th>Seat</th><th>Pick up</th><th>Drop off</th><th>Status</th><th>Payment</th><th>Amount</th><th>Actions</th></tr></thead><tbody>' + bookings.map(booking => `
-    <tr>
-      <td><code>${escapeHtml(booking.reservation_id)}</code></td>
-      <td>${escapeHtml(booking.trip_id)}</td>
-      <td>${booking.seat_number}</td>
-      <td>${escapeHtml(booking.pickup || 'Not recorded')}</td>
-      <td>${escapeHtml(booking.dropoff || 'Not recorded')}</td>
-      <td>${escapeHtml(booking.status)}</td>
-      <td>${escapeHtml(booking.payment_status)}</td>
-      <td>${money(booking.price_minor, booking.currency)}</td>
-      <td><div class="row-actions"><button type="button" data-cancel="${escapeHtml(booking.reservation_id)}">Cancel + refund</button><button type="button" data-reissue="${escapeHtml(booking.reservation_id)}">Reissue QR</button></div></td>
-    </tr>`).join('') + '</tbody></table></div>';
+  return '<div class="booking-card-list">' + bookings.map(booking => {
+    const trip = tripMap[booking.trip_id] || {};
+    const when = trip.scheduled_start ? formatShortDate(trip.scheduled_start) + ' · ' + formatTime(trip.scheduled_start) : 'Departure time not recorded';
+    const status = bookingStatusLabel(booking.status);
+    const payment = paymentStatusLabel(booking.payment_status);
+    const hasTicket = ['confirmed', 'checked_in'].includes(booking.status);
+    const canAct = !['cancelled', 'refunded', 'expired'].includes(booking.status);
+    return `
+    <article class="booking-card" data-booking="${escapeHtml(booking.reservation_id)}">
+      <div class="booking-card-head">
+        <div>
+          <p class="title-4">${escapeHtml(bookingRouteTitle(booking, tripMap))}</p>
+          <p class="body-5">${escapeHtml(when)} · Seat ${escapeHtml(booking.seat_number)}</p>
+        </div>
+        <span class="booking-badge booking-badge-${escapeHtml(booking.status)}">${escapeHtml(status)}</span>
+      </div>
+      <div class="booking-card-meta">
+        <p class="caption-2">Pick up · ${escapeHtml(booking.pickup || 'Not recorded')}</p>
+        <p class="caption-2">Drop off · ${escapeHtml(booking.dropoff || 'Not recorded')}</p>
+        <p class="caption-2">Total · ${money(booking.price_minor, booking.currency || 'PHP')} · ${escapeHtml(payment)}</p>
+      </div>
+      ${canAct ? `<div class="row-actions">
+        ${hasTicket ? `<button type="button" data-show-qr="${escapeHtml(booking.reservation_id)}">Show QR ticket</button>` : ''}
+        ${hasTicket ? `<button type="button" data-reissue="${escapeHtml(booking.reservation_id)}">New QR ticket</button>` : ''}
+        <button type="button" data-cancel="${escapeHtml(booking.reservation_id)}">Cancel + refund</button>
+      </div>` : ''}
+      <div class="booking-card-qr" data-qr-slot="${escapeHtml(booking.reservation_id)}" hidden></div>
+    </article>`;
+  }).join('') + '</div>';
+}
+
+function bindBookingActions(status, onReload) {
+  document.querySelectorAll('[data-show-qr]').forEach(button => button.addEventListener('click', () => {
+    const slot = document.querySelector('[data-qr-slot="' + CSS.escape(button.dataset.showQr) + '"]');
+    if (!slot) return;
+    const showing = !slot.hidden;
+    slot.hidden = showing;
+    button.textContent = showing ? 'Show QR ticket' : 'Hide QR ticket';
+    if (!showing && !slot.querySelector('img')) {
+      slot.innerHTML = '<img class="qr-ticket-image" src="/v1/scheduled/bookings/' + encodeURIComponent(button.dataset.showQr) + '/qr.svg?v=' + Date.now() + '" alt="QR ticket" width="240" height="240">';
+    }
+  }));
+  document.querySelectorAll('[data-reissue]').forEach(button => button.addEventListener('click', async () => {
+    try {
+      await api('/v1/scheduled/bookings/' + encodeURIComponent(button.dataset.reissue) + '/reissue', { method: 'POST', body: '{}' });
+      const slot = document.querySelector('[data-qr-slot="' + CSS.escape(button.dataset.reissue) + '"]');
+      if (slot && !slot.hidden) slot.innerHTML = '<img class="qr-ticket-image" src="/v1/scheduled/bookings/' + encodeURIComponent(button.dataset.reissue) + '/qr.svg?v=' + Date.now() + '" alt="QR ticket" width="240" height="240">';
+      status.textContent = 'New QR ticket issued — the old QR code no longer works.';
+      onReload();
+    } catch (error) { status.textContent = error.message; }
+  }));
+  document.querySelectorAll('[data-cancel]').forEach(button => button.addEventListener('click', async () => {
+    try {
+      await api('/v1/scheduled/bookings/' + encodeURIComponent(button.dataset.cancel) + '/cancel', { method: 'POST', body: JSON.stringify({ reason: document.getElementById('cancel-reason').value, refund: true }) });
+      onReload();
+    } catch (error) { status.textContent = error.message; }
+  }));
 }
 
 async function loadBookings() {
   const status = document.getElementById('booking-action-status');
   try {
-    const bookings = await api('/v1/scheduled/bookings');
-    document.getElementById('bookings').innerHTML = renderBookings(bookings);
-    document.querySelectorAll('[data-cancel]').forEach(button => button.addEventListener('click', async () => { await api('/v1/scheduled/bookings/' + encodeURIComponent(button.dataset.cancel) + '/cancel', { method: 'POST', body: JSON.stringify({ reason: document.getElementById('cancel-reason').value, refund: true }) }).catch(error => { status.textContent = error.message; }); loadBookings(); }));
-    document.querySelectorAll('[data-reissue]').forEach(button => button.addEventListener('click', async () => { try { await api('/v1/scheduled/bookings/' + encodeURIComponent(button.dataset.reissue) + '/reissue', { method: 'POST', body: '{}' }); status.textContent = 'QR reissued — the old QR code no longer works.'; loadBookings(); } catch (error) { status.textContent = error.message; } }));
+    const [bookings, tripMap] = await Promise.all([api('/v1/scheduled/bookings'), loadTripLookup()]);
+    document.getElementById('bookings').innerHTML = renderBookings(bookings, tripMap);
+    bindBookingActions(status, loadBookings);
   } catch (error) { document.getElementById('bookings').innerHTML = '<div class="inline-error">' + escapeHtml(error.message) + '</div>'; }
 }
 
@@ -511,7 +590,7 @@ document.getElementById('switch-location').addEventListener('click', () => { con
 document.getElementById('add-filter').addEventListener('click', () => { const filters = document.getElementById('booking-filters'); filters.hidden = !filters.hidden; document.getElementById('add-filter').setAttribute('aria-expanded', String(!filters.hidden)); });
 document.getElementById('hide-fully-booked').addEventListener('change', searchTrips);
 document.getElementById('load-bookings').addEventListener('click', loadBookings);
-document.getElementById('retrieve-booking').addEventListener('click', async () => { const id = document.getElementById('retrieve-reservation-id').value.trim(); if (!id) return; try { const result = await api('/v1/scheduled/bookings/' + encodeURIComponent(id)); document.getElementById('bookings').innerHTML = renderBookings([result]); } catch (error) { document.getElementById('bookings').innerHTML = '<div class="inline-error">' + escapeHtml(error.message) + '</div>'; } });
+document.getElementById('retrieve-booking').addEventListener('click', async () => { const id = document.getElementById('retrieve-reservation-id').value.trim(); if (!id) return; try { const [result, tripMap] = await Promise.all([api('/v1/scheduled/bookings/' + encodeURIComponent(id)), loadTripLookup()]); document.getElementById('bookings').innerHTML = renderBookings([result], tripMap); bindBookingActions(document.getElementById('booking-action-status'), loadBookings); } catch (error) { document.getElementById('bookings').innerHTML = '<div class="inline-error">' + escapeHtml(error.message) + '</div>'; } });
 
 // ---------- query params + initial search ----------
 (function initCustomerBooking() {
