@@ -1,0 +1,30 @@
+# Render Blueprint — deploy this repo as a free web service
+# Docs: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: bus-fleet-prototype-sandbox
+    runtime: python
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /v1/vehicles
+    envVars:
+      - key: BUS_FLEET_ENV
+        value: sandbox
+      - key: BUS_FLEET_DB
+        value: sandbox.db
+      - key: BUS_FLEET_SEED_DEMO
+        value: "1"
+      - key: PYTHON_VERSION
+        value: "3.11"
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false  # set manually in Render dashboard
+      - key: TELEGRAM_ALLOWED_CHAT_IDS
+        sync: false
+      - key: TELEGRAM_POLLING
+        value: "1"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: BUS_FLEET_GEV_URL
+        value: ""  # leave blank if no GEV clone deployed
+    plan: free

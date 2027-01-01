@@ -1881,6 +1881,12 @@ def telegram_status() -> dict[str, Any]:
 @app.on_event("startup")
 def start_telegram_poller() -> None:
     """Long-poll Telegram when TELEGRAM_POLLING is on (no public URL needed)."""
+    from .demo_seed import seed_demo_if_empty
+
+    try:
+        seed_demo_if_empty(store)
+    except Exception as error:  # demo nicety; never block boot
+        print(f"[demo-seed] skipped: {type(error).__name__}: {error}")
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token or os.getenv("TELEGRAM_POLLING", "").strip().lower() not in {"1", "true", "yes"}:
         return
