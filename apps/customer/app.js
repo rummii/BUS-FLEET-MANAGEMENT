@@ -408,6 +408,63 @@ function renderConfirmation() {
     </section>`;
 }
 
+function renderTicketSheet(record, trip) {
+  const ticket = record?.ticket || {};
+  const reservationId = record?.reservation_id || reservation?.reservation_id || '';
+  const origin = trip?.origin || record?.pickup || '';
+  const destination = trip?.destination || record?.dropoff || '';
+  const when = trip?.scheduled_start ? formatShortDate(trip.scheduled_start) + ' · ' + formatTime(trip.scheduled_start) : 'Departure time not recorded';
+  const payment = paymentStatusLabel(record?.payment_status);
+  return `
+    <div class="print-sheet">
+      <header class="print-header">
+        <p class="print-brand">Bus Fleet</p>
+        <p class="print-sub">Boarding ticket · Sandbox (not a production ticket)</p>
+      </header>
+      <h1 class="print-route">${escapeHtml(origin && destination ? origin + ' → ' + destination : (trip?.route_name || 'Route not recorded'))}</h1>
+      <p class="print-when">${escapeHtml(when)}</p>
+      ${ticket.credential ? `<img class="print-qr" src="/v1/scheduled/bookings/${encodeURIComponent(reservationId)}/qr.svg?v=${encodeURIComponent((ticket.credential || '').slice(-10))}" alt="QR ticket" width="220" height="220">` : ''}
+      <table class="print-table">
+        <tr><th>Passenger</th><td>${escapeHtml(record?.customer_name || 'Not recorded')}</td></tr>
+        <tr><th>Contact</th><td>${escapeHtml(record?.customer_contact || 'Not recorded')}</td></tr>
+        <tr><th>Seat</th><td>${escapeHtml(record?.seat_number ?? 'Not recorded')}</td></tr>
+        <tr><th>Pick up</th><td>${escapeHtml(record?.pickup || 'Not recorded')}</td></tr>
+        <tr><th>Drop off</th><td>${escapeHtml(record?.dropoff || 'Not recorded')}</td></tr>
+        <tr><th>Passengers</th><td>${escapeHtml(record?.passenger_count ?? 1)}</td></tr>
+        <tr><th>Total fare</th><td>${money(record?.price_minor, record?.currency || trip?.currency || 'PHP')}</td></tr>
+        <tr><th>Payment</th><td>${escapeHtml(payment)}${record?.payment_reference ? ' · ' + escapeHtml(record.payment_reference) : ''}</td></tr>
+        <tr><th>Booking</th><td>${escapeHtml(reservationId)}</td></tr>
+        <tr><th>Ticket</th><td>${escapeHtml(ticket.ticket_id || 'Not recorded')}</td></tr>
+        <tr><th>Status</th><td>${escapeHtml(bookingStatusLabel(record?.status))}</td></tr>
+      </table>
+      <p class="print-note">Show the QR code to the conductor. Sandbox ticket — no real payment or personal data.</p>
+    </div>`;
+}
+
+async function printTicket() {
+  const record = confirmation || reservation || {};
+  const reservationId = record.reservation_id || '';
+  let trip = selectedTrip;
+  if (!trip && record.trip_id) {
+    const tripMap = await loadTripLookup();
+    trip = tripMap[record.trip_id] || null;
+  }
+  let sheet = document.getElementById('ticket-print');
+  if (!sheet) {
+    sheet = document.createElement('div');
+    sheet.id = 'ticket-print';
+    sheet.className = 'ticket-print';
+    sheet.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(sheet);
+  }
+  sheet.innerHTML = renderTicketSheet(record, trip);
+  const image = sheet.querySelector('img');
+  if (image && !image.complete) {
+    await new Promise(resolve => { image.onload = resolve; image.onerror = resolve; setTimeout(resolve, 1500); });
+  }
+  window.print();
+}
+
 function bindConfirmationActions() {
   const reservationId = confirmation?.reservation_id || reservation?.reservation_id;
   document.getElementById('copy-ticket').addEventListener('click', async () => {
@@ -415,7 +472,7 @@ function bindConfirmationActions() {
     try { await navigator.clipboard.writeText(credential); setBookingMessage('QR credential copied.'); }
     catch { setBookingMessage('Clipboard failed. Select QR credential manually.', true); }
   });
-  document.getElementById('print-ticket').addEventListener('click', () => window.print());
+  document.getElementById('print-ticket').addEventListener('click', printTicket);
   document.getElementById('reissue-ticket').addEventListener('click', async () => {
     try { confirmation = await api('/v1/scheduled/bookings/' + encodeURIComponent(reservationId) + '/reissue', { method: 'POST', body: '{}' }); renderBookingFlow(); }
     catch (error) { document.getElementById('confirmation-error').textContent = error.message; document.getElementById('confirmation-error').hidden = false; }
